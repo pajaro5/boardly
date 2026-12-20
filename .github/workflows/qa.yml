@@ -55,6 +55,9 @@ jobs:
       - name: Run API + client unit tests
         run: pnpm test
 
+      - name: Audit dependencies for high/critical advisories
+        run: pnpm audit --audit-level high
+
       - name: Upload test failure diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

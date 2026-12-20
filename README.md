@@ -89,7 +89,7 @@ El repo está conectado a GitHub Actions y a CodeQL. En cada push/PR a `main` (o
 
 | Workflow | Qué hace |
 | --- | --- |
-| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia y corre los 51 tests. Job `e2e`: instala, compila, corre los 23 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
+| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 51 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 23 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
 | **CodeQL** · [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) | Análisis estático de JavaScript/TypeScript; publica resultados en **Security → Code scanning alerts**. |
 
 - Runs de QA: https://github.com/pajaro5/boardly/actions/workflows/qa.yml

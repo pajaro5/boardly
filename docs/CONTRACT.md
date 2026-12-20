@@ -477,9 +477,12 @@ reach, message the lead (or patch the markup once lead announces the markup pass
 - **Build output:** `public/app.js` and `public/styles.css` are committed generated artifacts;
   `pnpm start` works after install without a build. Run `pnpm build` after touching `src/client/**`
   or `src/styles.css`.
-- **GitHub QA:** `.github/workflows/qa.yml` runs the 51 unit tests and 23 browser checks (plus a
-  screenshot capture artifact) on every push/PR; `.github/workflows/codeql.yml` runs CodeQL
-  JavaScript analysis. The first CodeQL run reported four `js/missing-rate-limiting` alerts on
+- **GitHub QA:** `.github/workflows/qa.yml` runs the 51 unit tests, `pnpm audit --audit-level high`
+  and 23 browser checks (plus a screenshot capture artifact) on every push/PR;
+  `.github/workflows/codeql.yml` runs CodeQL
+  JavaScript analysis. Dependabot security alerts are currently not enabled on the repository
+  (the `gh` token lacks `admin:repo_hook` to toggle them; enable under Settings → Code security).
+  The first CodeQL run reported four `js/missing-rate-limiting` alerts on
   DB/filesystem routes; they were fixed by adding global `express-rate-limit` middleware and a
   dedicated 429 test. `pnpm test` now runs 21 API + 30 client tests, and the CI job verifies that
   committed `public/` assets match a fresh build.
