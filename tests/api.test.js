@@ -1,0 +1,1442 @@
+// Boardly backend API tests.
+// Run with: node --test tests/api.test.js
+//
+// Every test talks to a real Express server on an ephemeral port backed by an
+// in-memory SQLite database (`:memory:`) or an isolated temp file. The default
+// data/boardly.db is never opened, and no test needs the frontend or network.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { createApp } from '../server.js';
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+async function startServer(options = {}) {
+  const app = createApp({ dbPath: ':memory:', ...options });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  return {
+    app,
+    server,
+    baseUrl: `http://127.0.0.1:${port}`,
+    async close() {
+      await new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      });
+      try {
+        app.locals.db.close();
+      } catch {
+        /* already closed */
+      }
+    },
+  };
+}
+
+async function withServer(options, fn) {
+  const context = await startServer(options);
+  try {
+    return await fn(context);
+  } finally {
+    await context.close();
+  }
+}
+
+async function readResponse(response) {
+  const text = await response.text();
+  let data = null;
+  if (text.length > 0) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  return { status: response.status, headers: response.headers, data, text };
+}
+
+/** JSON request. */
+async function call(baseUrl, method, pathname, body, headers = {}) {
+  const hasBody = body !== undefined;
+  const response = await fetch(baseUrl + pathname, {
+    method,
+    headers: hasBody ? { 'Content-Type': 'application/json', ...headers } : headers,
+    body: hasBody ? JSON.stringify(body) : undefined,
+  });
+  return readResponse(response);
+}
+
+/** Request with a raw (possibly malformed) body. */
+async function callRaw(baseUrl, method, pathname, rawBody, headers = {}) {
+  const response = await fetch(baseUrl + pathname, { method, headers, body: rawBody });
+  return readResponse(response);
+}
+
+function expectJson(result, status = 200) {
+  assert.equal(result.status, status, `Expected HTTP ${status}, got ${result.status}: ${result.text}`);
+  assert.match(result.headers.get('content-type') ?? '', /application\/json/);
+  assert.notEqual(result.data, null, `Expected JSON body, got: ${result.text}`);
+  return result.data;
+}
+
+function assertError(result, status, expected) {
+  assert.equal(result.status, status, `Expected HTTP ${status}, got ${result.status}: ${result.text}`);
+  assert.match(result.headers.get('content-type') ?? '', /application\/json/);
+  assert.ok(result.data && typeof result.data === 'object' && !Array.isArray(result.data), 'error body must be a JSON object');
+  assert.equal(typeof result.data.error, 'string');
+  assert.ok(result.data.error.length > 0, 'error message must not be empty');
+  if (expected instanceof RegExp) assert.match(result.data.error, expected);
+  else if (typeof expected === 'string') assert.equal(result.data.error, expected);
+  return result.data.error;
+}
+
+function assertIso(value) {
+  assert.equal(typeof value, 'string');
+  assert.ok(!Number.isNaN(Date.parse(value)), `not a parseable date: ${value}`);
+  assert.equal(new Date(value).toISOString(), value);
+}
+
+const findItem = (state, id) => state.items.find((item) => item.id === id);
+const itemIds = (state) => state.items.map((item) => item.id);
+
+async function getState(baseUrl, boardId = 1) {
+  return expectJson(await call(baseUrl, 'GET', `/api/boards/${boardId}`));
+}
+
+// ---------------------------------------------------------------------------
+// Expected seed content (docs/CONTRACT.md "Seed data")
+// ---------------------------------------------------------------------------
+
+const EXPECTED_PEOPLE = [
+  { id: 1, name: 'Ruby Lancaster', role: 'Lead baker', initials: 'RL', color: '#e8827c', avatarUrl: '/assets/avatars/ruby.jpg' },
+  { id: 2, name: 'Miles Whitaker', role: 'Pastry chef', initials: 'MW', color: '#5b8def', avatarUrl: '/assets/avatars/miles.jpg' },
+  { id: 3, name: 'Grace Holloway', role: 'Operations lead', initials: 'GH', color: '#a25ddc', avatarUrl: '/assets/avatars/grace.jpg' },
+  { id: 4, name: 'Finn Wallace', role: 'Logistics', initials: 'FW', color: '#00a884', avatarUrl: '/assets/avatars/finn.jpg' },
+  { id: 5, name: 'Nora Winslow', role: 'Packaging', initials: 'NW', color: '#fdab3d', avatarUrl: '/assets/avatars/nora.jpg' },
+  { id: 6, name: 'Alex Morgan', role: 'Project manager', initials: 'AM', color: '#0073ea', avatarUrl: '/assets/avatars/alex.jpg' },
+];
+
+const EXPECTED_PRIORITIES = [
+  { value: 'High', label: 'High', color: '#e2445c', position: 0 },
+  { value: 'Medium', label: 'Medium', color: '#fdab3d', position: 1 },
+  { value: 'Low', label: 'Low', color: '#579bfc', position: 2 },
+];
+
+// [position, title, quantity, dueDate, status name, group name, priority, assignee names, description]
+const ABC_ITEMS = [
+  [0, 'Cinnamon-Maple Morning Buns', '2 dozen', '2027-02-03', 'Gathering ingredients', 'Feb Week 1', 'High', ['Ruby Lancaster'], 'Warm spiced buns with maple glaze'],
+  [1, 'Savory Puff Pastry Twists', '2 dozen', '2027-02-01', 'Baking', 'Feb Week 1', 'High', ['Miles Whitaker', 'Grace Holloway'], 'Flaky twists with herbs and parmesan'],
+  [2, 'Apple Cider Doughnuts', '5 dozen', '2027-02-01', 'Baking', 'Feb Week 1', 'Medium', ['Miles Whitaker', 'Nora Winslow'], 'Cider-glazed cake doughnuts'],
+  [3, 'Pistachio-Orange Danishes', '3 dozen', '2027-02-03', 'Packing', 'Feb Week 1', 'Medium', ['Ruby Lancaster'], 'Pistachio cream and orange zest'],
+  [4, 'Cheddar-Chive Scones', '5 dozen', '2027-02-05', 'Delivered', 'Feb Week 1', 'Low', ['Grace Holloway', 'Finn Wallace'], 'Sharp cheddar and fresh chive'],
+  [5, 'Mini Quiches', '4 dozen', '2027-02-05', 'Delivered', 'Feb Week 1', 'Medium', ['Ruby Lancaster'], 'Three-cheese mini quiches'],
+  [6, 'Sourdough Country Loaves', '4 dozen', '2027-02-08', 'Gathering ingredients', 'Feb Week 2', 'Medium', ['Ruby Lancaster'], 'Long-fermented country loaves'],
+  [7, 'Sourdough English Muffins', '2 dozen', '2027-02-08', 'Baking', 'Feb Week 2', 'Medium', ['Miles Whitaker'], 'Griddled sourdough muffins'],
+  [8, 'Blueberry Streusel Muffins', '3 dozen', '2027-02-09', 'Baking', 'Feb Week 2', 'Low', ['Grace Holloway'], 'Buttermilk muffins with oat streusel'],
+  [9, 'Seeded Rye Loaf', '12 mini loafs', '2027-02-09', 'Packing', 'Feb Week 2', 'Medium', ['Nora Winslow'], 'Dense rye with toasted seeds'],
+  [10, 'Rosemary Focaccia', '6 trays', '2027-02-10', 'Packing', 'Feb Week 2', 'Low', ['Ruby Lancaster'], 'Olive-oil focaccia with rosemary'],
+];
+
+const SPRING_ITEMS = [
+  [0, 'Finalize launch messaging', '1 brief', '2027-03-01', 'Not started', 'Sprint 1', 'High', ['Alex Morgan', 'Grace Holloway'], 'Align the launch story, key dates and messaging across channels'],
+  [1, 'Design landing page hero', '3 concepts', '2027-03-03', 'In progress', 'Sprint 1', 'High', ['Grace Holloway'], 'Explore three hero concepts for the spring launch page'],
+  [2, 'Set up analytics events', '12 events', '2027-03-04', 'In progress', 'Sprint 1', 'Medium', ['Finn Wallace'], 'Instrument the twelve key actions in the product funnel'],
+  [3, 'Beta tester feedback round', '8 testers', '2027-03-02', 'In review', 'Sprint 1', 'Medium', ['Nora Winslow', 'Miles Whitaker'], 'Collect and triage feedback from the beta tester group'],
+  [4, 'Publish press kit', '1 kit', '2027-02-26', 'Done', 'Sprint 1', 'Low', ['Ruby Lancaster'], 'Finalize and publish the press kit for launch week'],
+  [5, 'Record product demo video', '1 video', '2027-03-10', 'Not started', 'Sprint 2', 'Medium', ['Miles Whitaker'], 'Film a short walkthrough of the product demo flow'],
+  [6, 'QA checkout flow', '6 flows', '2027-03-08', 'Stuck', 'Sprint 2', 'High', ['Finn Wallace'], 'Verify the checkout flow across six core scenarios'],
+  [7, 'Schedule launch email', '3 sends', '2027-03-12', 'Not started', 'Sprint 2', 'Low', ['Nora Winslow', 'Alex Morgan'], 'Draft and schedule three launch announcement emails'],
+];
+
+/** Reduce a board-state payload's items to the seed table columns, resolving names. */
+function seedSnapshot(state) {
+  const statusName = new Map(state.statuses.map((status) => [status.id, status.name]));
+  const groupName = new Map(state.groups.map((group) => [group.id, group.name]));
+  return state.items.map((item) => [
+    item.position,
+    item.title,
+    item.quantity,
+    item.dueDate,
+    statusName.get(item.statusId),
+    groupName.get(item.groupId),
+    item.priority,
+    item.assignees.map((person) => person.name),
+    item.description,
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// Health + seed
+// ---------------------------------------------------------------------------
+
+test('GET /api/health responds { ok: true }', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const result = await call(baseUrl, 'GET', '/api/health');
+    assert.deepEqual(expectJson(result), { ok: true });
+  });
+});
+
+test('a fresh database is seeded with the two reference boards, six people and exact item data', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // ---- boards list ------------------------------------------------------
+    const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(
+      boards.map((board) => [board.id, board.name, board.icon, board.itemCount]),
+      [
+        [1, 'ABC February Catering', '🧁', 11],
+        [2, 'Spring Product Launch', '🚀', 8],
+      ],
+    );
+    for (const board of boards) {
+      assert.deepEqual(Object.keys(board).sort(), ['icon', 'id', 'itemCount', 'name', 'updatedAt']);
+      assertIso(board.updatedAt);
+    }
+
+    // ---- people -----------------------------------------------------------
+    const { people } = expectJson(await call(baseUrl, 'GET', '/api/people'));
+    assert.deepEqual(people, EXPECTED_PEOPLE);
+
+    // ---- board 1 ----------------------------------------------------------
+    const board1 = await getState(baseUrl, 1);
+    assert.deepEqual(Object.keys(board1).sort(), ['board', 'currentUser', 'groups', 'items', 'meta', 'people', 'priorities', 'statuses']);
+
+    const b1 = board1.board;
+    assert.deepEqual(
+      { ...b1, createdAt: undefined, updatedAt: undefined },
+      {
+        id: 1,
+        name: 'ABC February Catering',
+        icon: '🧁',
+        kanbanColumn: 'status',
+        divideEnabled: true,
+        divideBy: 'group',
+        createdAt: undefined,
+        updatedAt: undefined,
+      },
+    );
+    assertIso(b1.createdAt);
+    assertIso(b1.updatedAt);
+
+    assert.deepEqual(board1.groups, [
+      { id: 1, name: 'Feb Week 1', color: '#579bfc', position: 0 },
+      { id: 2, name: 'Feb Week 2', color: '#00c875', position: 1 },
+    ]);
+    assert.deepEqual(board1.statuses, [
+      { id: 1, name: 'Gathering ingredients', color: '#0086c0', position: 0 },
+      { id: 2, name: 'Baking', color: '#fdab3d', position: 1 },
+      { id: 3, name: 'Packing', color: '#a25ddc', position: 2 },
+      { id: 4, name: 'Delivered', color: '#00c875', position: 3 },
+      { id: 5, name: 'Stuck', color: '#e2445c', position: 4 },
+    ]);
+    assert.deepEqual(board1.priorities, EXPECTED_PRIORITIES);
+    assert.deepEqual(board1.people, EXPECTED_PEOPLE);
+    assert.deepEqual(board1.currentUser, EXPECTED_PEOPLE[5]);
+    assert.deepEqual(board1.meta, { itemCount: 11, teamCount: 6 });
+
+    assert.equal(board1.items.length, 11);
+    assert.deepEqual(itemIds(board1), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(seedSnapshot(board1), ABC_ITEMS);
+    for (const [index, item] of board1.items.entries()) {
+      assert.equal(item.boardId, 1);
+      assert.equal(item.position, index);
+      assert.equal(item.id, index + 1);
+      assert.deepEqual(item.assigneeIds, item.assignees.map((person) => person.id));
+      assertIso(item.createdAt);
+      assertIso(item.updatedAt);
+    }
+    // Exact item shape (contract payload).
+    assert.deepEqual(Object.keys(board1.items[0]).sort(), [
+      'assigneeIds',
+      'assignees',
+      'boardId',
+      'createdAt',
+      'description',
+      'dueDate',
+      'groupId',
+      'id',
+      'position',
+      'priority',
+      'quantity',
+      'statusId',
+      'title',
+      'updatedAt',
+    ]);
+    assert.deepEqual(board1.items[0], {
+      id: 1,
+      boardId: 1,
+      title: 'Cinnamon-Maple Morning Buns',
+      quantity: '2 dozen',
+      dueDate: '2027-02-03',
+      statusId: 1,
+      groupId: 1,
+      priority: 'High',
+      description: 'Warm spiced buns with maple glaze',
+      position: 0,
+      assigneeIds: [1],
+      assignees: [EXPECTED_PEOPLE[0]],
+      createdAt: board1.items[0].createdAt,
+      updatedAt: board1.items[0].updatedAt,
+    });
+    // Assignees follow the contract table order, not people id order.
+    assert.deepEqual(board1.items[1].assigneeIds, [2, 3]);
+    assert.deepEqual(board1.items[1].assignees.map((person) => person.name), ['Miles Whitaker', 'Grace Holloway']);
+
+    // ---- board 2 ----------------------------------------------------------
+    const board2 = await getState(baseUrl, 2);
+    assert.deepEqual(
+      { ...board2.board, createdAt: undefined, updatedAt: undefined },
+      {
+        id: 2,
+        name: 'Spring Product Launch',
+        icon: '🚀',
+        kanbanColumn: 'status',
+        divideEnabled: true,
+        divideBy: 'group',
+        createdAt: undefined,
+        updatedAt: undefined,
+      },
+    );
+    assertIso(board2.board.createdAt);
+    assertIso(board2.board.updatedAt);
+    assert.deepEqual(board2.groups, [
+      { id: 3, name: 'Sprint 1', color: '#579bfc', position: 0 },
+      { id: 4, name: 'Sprint 2', color: '#a25ddc', position: 1 },
+    ]);
+    assert.deepEqual(board2.statuses, [
+      { id: 6, name: 'Not started', color: '#c4c4c4', position: 0 },
+      { id: 7, name: 'In progress', color: '#fdab3d', position: 1 },
+      { id: 8, name: 'In review', color: '#a25ddc', position: 2 },
+      { id: 9, name: 'Done', color: '#00c875', position: 3 },
+      { id: 10, name: 'Stuck', color: '#e2445c', position: 4 },
+    ]);
+    assert.deepEqual(board2.priorities, EXPECTED_PRIORITIES);
+    assert.equal(board2.people.length, 6);
+    assert.deepEqual(board2.currentUser, EXPECTED_PEOPLE[5]);
+    assert.deepEqual(board2.meta, { itemCount: 8, teamCount: 6 });
+    assert.equal(board2.items.length, 8);
+    assert.deepEqual(itemIds(board2), [12, 13, 14, 15, 16, 17, 18, 19]);
+    assert.deepEqual(seedSnapshot(board2), SPRING_ITEMS);
+    for (const [index, item] of board2.items.entries()) {
+      assert.equal(item.boardId, 2);
+      assert.equal(item.position, index);
+      assert.equal(item.id, 12 + index);
+      assert.deepEqual(item.assigneeIds, item.assignees.map((person) => person.id));
+    }
+    // "Finalize launch messaging" lists Alex then Grace in the seed table.
+    assert.deepEqual(board2.items[0].assigneeIds, [6, 3]);
+    assert.deepEqual(board2.items[0].assignees.map((person) => person.name), ['Alex Morgan', 'Grace Holloway']);
+  });
+});
+
+test('a database is seeded only once and keeps its data across restarts', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'boardly-api-'));
+  const dbPath = path.join(tmpRoot, 'nested', 'dir', 'boardly.db');
+  try {
+    await withServer({ dbPath }, async ({ baseUrl, app }) => {
+      assert.equal(app.locals.dbPath, dbPath);
+      expectJson(await call(baseUrl, 'POST', '/api/boards', { name: 'Persisted Board' }), 201);
+      expectJson(await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'Persisted item' }), 201);
+      const invited = expectJson(await call(baseUrl, 'POST', '/api/people', { name: 'Jamie Rivera', role: 'Designer' }), 201);
+      assert.equal(invited.person.id, 7);
+    });
+    assert.ok(fs.existsSync(dbPath), 'the database file (and its parent directories) should be created');
+
+    // Reopen the same file: nothing is re-seeded or wiped.
+    await withServer({ dbPath }, async ({ baseUrl }) => {
+      const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+      assert.deepEqual(
+        boards.map((board) => [board.id, board.name, board.itemCount]),
+        [
+          [1, 'ABC February Catering', 12],
+          [2, 'Spring Product Launch', 8],
+          [3, 'Persisted Board', 0],
+        ],
+      );
+      const { people } = expectJson(await call(baseUrl, 'GET', '/api/people'));
+      assert.equal(people.length, 7);
+      assert.equal(people[6].name, 'Jamie Rivera');
+      const board1 = await getState(baseUrl, 1);
+      assert.equal(board1.items.length, 12);
+      assert.equal(board1.items[11].title, 'Persisted item');
+      assert.equal(board1.items[11].position, 11);
+      assert.equal(board1.items[11].id, 20);
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Items: create / update / move / delete
+// ---------------------------------------------------------------------------
+
+test('POST item applies defaults, trims the title, appends, and accepts explicit fields', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // Defaults only.
+    const created = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', { title: '  Lemon Tart  ' }),
+      201,
+    );
+    const item = created.item;
+    assert.deepEqual(Object.keys(item).sort(), [
+      'assigneeIds',
+      'assignees',
+      'boardId',
+      'createdAt',
+      'description',
+      'dueDate',
+      'groupId',
+      'id',
+      'position',
+      'priority',
+      'quantity',
+      'statusId',
+      'title',
+      'updatedAt',
+    ]);
+    assert.equal(item.id, 20); // items 1-11 are board 1, 12-19 are board 2
+    assert.equal(item.boardId, 1);
+    assert.equal(item.title, 'Lemon Tart');
+    assert.equal(item.quantity, '');
+    assert.equal(item.description, '');
+    assert.equal(item.dueDate, null);
+    assert.equal(item.statusId, 1); // first status by position
+    assert.equal(item.groupId, 1); // first group by position
+    assert.equal(item.priority, 'Medium');
+    assert.deepEqual(item.assigneeIds, []);
+    assert.deepEqual(item.assignees, []);
+    assert.equal(item.position, 11); // max(0..10) + 1
+    assertIso(item.createdAt);
+    assertIso(item.updatedAt);
+
+    // Explicit fields; duplicate assignees are de-duplicated keeping first occurrence.
+    const explicit = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', {
+        title: '  Berry Pavlova  ',
+        quantity: '3 trays',
+        dueDate: '2027-02-14',
+        statusId: 3,
+        groupId: 2,
+        priority: 'High',
+        assigneeIds: [6, 1, 6],
+        description: 'Crisp meringue with macerated berries',
+      }),
+      201,
+    ).item;
+    assert.equal(explicit.id, 21);
+    assert.equal(explicit.title, 'Berry Pavlova');
+    assert.equal(explicit.quantity, '3 trays');
+    assert.equal(explicit.dueDate, '2027-02-14');
+    assert.equal(explicit.statusId, 3);
+    assert.equal(explicit.groupId, 2);
+    assert.equal(explicit.priority, 'High');
+    assert.deepEqual(explicit.assigneeIds, [6, 1]);
+    assert.deepEqual(explicit.assignees.map((person) => person.name), ['Alex Morgan', 'Ruby Lancaster']);
+    assert.deepEqual(explicit.assignees, [EXPECTED_PEOPLE[5], EXPECTED_PEOPLE[0]]);
+    assert.equal(explicit.description, 'Crisp meringue with macerated berries');
+    assert.equal(explicit.position, 12);
+
+    // Empty due date forms are stored as null.
+    const emptyDate = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'No date A', dueDate: '' }),
+      201,
+    ).item;
+    assert.equal(emptyDate.dueDate, null);
+    assert.equal(emptyDate.position, 13);
+    const nullDate = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'No date B', dueDate: null }),
+      201,
+    ).item;
+    assert.equal(nullDate.dueDate, null);
+
+    const state = await getState(baseUrl, 1);
+    assert.equal(state.meta.itemCount, 15);
+    assert.deepEqual(itemIds(state).slice(0, 11), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(itemIds(state).slice(11), [20, 21, 22, 23]);
+    assert.deepEqual(state.items.slice(11).map((entry) => entry.position), [11, 12, 13, 14]);
+    // Board summaries pick up the new count.
+    const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(boards.map((board) => board.itemCount), [15, 8]);
+  });
+});
+
+test('PATCH item updates only supplied fields and keeps position when the lane does not change', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = findItem(await getState(baseUrl, 1), 6); // Mini Quiches is item 6, position 5
+
+    // Non-lane fields only: position stays 5, status/group stay unchanged.
+    const updated = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/6', {
+        title: '  Mini Quiches (v2)  ',
+        quantity: '6 dozen',
+        description: 'Now with leeks',
+        dueDate: '2027-02-07',
+        assigneeIds: [4, 4, 2],
+      }),
+    ).item;
+    assert.equal(updated.id, 6);
+    assert.equal(updated.title, 'Mini Quiches (v2)');
+    assert.equal(updated.quantity, '6 dozen');
+    assert.equal(updated.description, 'Now with leeks');
+    assert.equal(updated.dueDate, '2027-02-07');
+    assert.deepEqual(updated.assigneeIds, [4, 2]);
+    assert.deepEqual(updated.assignees.map((person) => person.name), ['Finn Wallace', 'Miles Whitaker']);
+    assert.equal(updated.statusId, before.statusId);
+    assert.equal(updated.groupId, before.groupId);
+    assert.equal(updated.priority, before.priority);
+    assert.equal(updated.position, 5);
+    assert.equal(updated.createdAt, before.createdAt);
+    assertIso(updated.updatedAt);
+
+    // Empty dueDate clears it; omitted fields stay unchanged.
+    const cleared = expectJson(await call(baseUrl, 'PATCH', '/api/items/6', { dueDate: '' })).item;
+    assert.equal(cleared.dueDate, null);
+    assert.equal(cleared.title, 'Mini Quiches (v2)');
+    assert.deepEqual(cleared.assigneeIds, [4, 2]);
+
+    // Assignee list can be replaced and cleared; order is preserved as sent.
+    const replaced = expectJson(await call(baseUrl, 'PATCH', '/api/items/6', { assigneeIds: [2, 5, 1] })).item;
+    assert.deepEqual(replaced.assigneeIds, [2, 5, 1]);
+    assert.deepEqual(replaced.assignees.map((person) => person.name), ['Miles Whitaker', 'Nora Winslow', 'Ruby Lancaster']);
+    const emptied = expectJson(await call(baseUrl, 'PATCH', '/api/items/6', { assigneeIds: [] })).item;
+    assert.deepEqual(emptied.assigneeIds, []);
+    assert.deepEqual(emptied.assignees, []);
+
+    // Only priority changed, with an explicit position: stored verbatim (no append).
+    const pinned = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/6', { priority: 'High', position: 5 }),
+    ).item;
+    assert.equal(pinned.priority, 'High');
+    assert.equal(pinned.position, 5);
+
+    // An empty object is accepted and changes nothing.
+    const unchanged = expectJson(await call(baseUrl, 'PATCH', '/api/items/6', {})).item;
+    assert.deepEqual(unchanged, expectJson(await call(baseUrl, 'GET', '/api/boards/1')).items.find((i) => i.id === 6));
+
+    // Board order is still the seed order after non-lane edits.
+    assert.deepEqual(itemIds(await getState(baseUrl, 1)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
+});
+
+test('changing statusId, groupId or priority without position appends the item to the board order', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // Seed order: item 1 @0 ... item 11 @10. Max is 10.
+    const movedByStatus = expectJson(await call(baseUrl, 'PATCH', '/api/items/1', { statusId: 2 })).item;
+    assert.equal(movedByStatus.statusId, 2);
+    assert.equal(movedByStatus.position, 11);
+    assert.equal(movedByStatus.groupId, 1);
+    assert.equal(movedByStatus.priority, 'High');
+
+    const movedByGroup = expectJson(await call(baseUrl, 'PATCH', '/api/items/2', { groupId: 2 })).item;
+    assert.equal(movedByGroup.groupId, 2);
+    assert.equal(movedByGroup.statusId, 2);
+    assert.equal(movedByGroup.position, 12);
+
+    const movedByPriority = expectJson(await call(baseUrl, 'PATCH', '/api/items/3', { priority: 'Low' })).item;
+    assert.equal(movedByPriority.priority, 'Low');
+    assert.equal(movedByPriority.position, 13);
+
+    // Several lane fields at once still append exactly once (max is now 13 -> 14).
+    const movedByTwo = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/4', { statusId: 5, priority: 'High' }),
+    ).item;
+    assert.equal(movedByTwo.statusId, 5);
+    assert.equal(movedByTwo.priority, 'High');
+    assert.equal(movedByTwo.position, 14);
+
+    // Supplying the value an item already has is NOT a change: position is kept.
+    const sameStatus = expectJson(await call(baseUrl, 'PATCH', '/api/items/5', { statusId: 4 })).item;
+    assert.equal(sameStatus.position, 4);
+    const sameGroupAndPriority = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/6', { groupId: 1, priority: 'Medium' }),
+    ).item;
+    assert.equal(sameGroupAndPriority.position, 5);
+    const samePriority = expectJson(await call(baseUrl, 'PATCH', '/api/items/7', { priority: 'Medium' })).item;
+    assert.equal(samePriority.position, 6);
+
+    // Mixed: one changed (status 2 -> 3) + one same (priority Medium) -> append.
+    const mixed = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/8', { statusId: 3, priority: 'Medium' }),
+    ).item;
+    assert.equal(mixed.statusId, 3);
+    assert.equal(mixed.priority, 'Medium');
+    assert.equal(mixed.position, 15);
+
+    const state = await getState(baseUrl, 1);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [
+        [5, 4],
+        [6, 5],
+        [7, 6],
+        [9, 8],
+        [10, 9],
+        [11, 10],
+        [1, 11],
+        [2, 12],
+        [3, 13],
+        [4, 14],
+        [8, 15],
+      ],
+    );
+    // Lanes shown by the board state reflect the moves.
+    assert.equal(findItem(state, 1).statusId, 2);
+    assert.equal(findItem(state, 2).groupId, 2);
+    assert.equal(findItem(state, 3).priority, 'Low');
+    assert.equal(findItem(state, 5).statusId, 4);
+    assert.equal(findItem(state, 8).statusId, 3);
+  });
+});
+
+test('PATCH item stores an explicit position (0 and fractions allowed) and orders with an id tiebreak', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const fractional = expectJson(await call(baseUrl, 'PATCH', '/api/items/1', { position: 0.5 })).item;
+    assert.equal(fractional.position, 0.5);
+    assert.deepEqual(itemIds(await getState(baseUrl, 1)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+    const zero = expectJson(await call(baseUrl, 'PATCH', '/api/items/11', { position: 0 })).item;
+    assert.equal(zero.position, 0);
+    assert.deepEqual(itemIds(await getState(baseUrl, 1)), [11, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    // Items 11 (id 11) and 2 (id 2) share position 0: lower id first.
+    expectJson(await call(baseUrl, 'PATCH', '/api/items/2', { position: 0 }));
+    assert.deepEqual(itemIds(await getState(baseUrl, 1)), [2, 11, 1, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    // Lane change + explicit position: the supplied position wins over append.
+    const moved = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/8', { statusId: 4, position: 0.25 }),
+    ).item;
+    assert.equal(moved.statusId, 4);
+    assert.equal(moved.position, 0.25);
+    const order = itemIds(await getState(baseUrl, 1));
+    assert.deepEqual(order, [2, 11, 8, 1, 3, 4, 5, 6, 7, 9, 10]);
+
+    // Position only, with a fractional value: item 9 moves after item 10 (position 9).
+    const onlyPosition = expectJson(await call(baseUrl, 'PATCH', '/api/items/9', { position: 9.5 })).item;
+    assert.equal(onlyPosition.position, 9.5);
+    assert.deepEqual(itemIds(await getState(baseUrl, 1)), [2, 11, 8, 1, 3, 4, 5, 6, 7, 10, 9]);
+  });
+});
+
+test('item create rejects invalid input with 400 and creates nothing', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const invalidCreates = [
+      {},
+      { title: '' },
+      { title: '   ' },
+      { title: 'T'.repeat(141) },
+      { title: 42 },
+      { title: null },
+      { title: 'ok', quantity: 'Q'.repeat(61) },
+      { title: 'ok', quantity: 5 },
+      { title: 'ok', quantity: null },
+      { title: 'ok', description: 'D'.repeat(2001) },
+      { title: 'ok', description: null },
+      { title: 'ok', dueDate: '2027-02-30' },
+      { title: 'ok', dueDate: '2027-13-01' },
+      { title: 'ok', dueDate: '2027-2-3' },
+      { title: 'ok', dueDate: 'tomorrow' },
+      { title: 'ok', dueDate: 20270203 },
+      { title: 'ok', statusId: 6 }, // status of board 2
+      { title: 'ok', statusId: 999 },
+      { title: 'ok', statusId: '1' },
+      { title: 'ok', statusId: null },
+      { title: 'ok', groupId: 3 }, // group of board 2
+      { title: 'ok', groupId: 999 },
+      { title: 'ok', groupId: '1' },
+      { title: 'ok', priority: 'Urgent' },
+      { title: 'ok', priority: 'high' },
+      { title: 'ok', priority: 1 },
+      { title: 'ok', assigneeIds: 'people' },
+      { title: 'ok', assigneeIds: [999] },
+      { title: 'ok', assigneeIds: ['1'] },
+      { title: 'ok', assigneeIds: [0] },
+      { title: 'ok', assigneeIds: [1.5] },
+      { title: 'ok', assigneeIds: [null] },
+    ];
+    for (const body of invalidCreates) {
+      assertError(await call(baseUrl, 'POST', '/api/boards/1/items', body), 400);
+    }
+
+    // Non-object JSON bodies: arrays reach the handler, primitives fail strict JSON parsing.
+    assertError(await call(baseUrl, 'POST', '/api/boards/1/items', [1, 2]), 400, /JSON object/);
+    assertError(await call(baseUrl, 'POST', '/api/boards/1/items', 'just a string'), 400, /valid JSON/);
+
+    // Unknown board -> 404, not 400.
+    assertError(await call(baseUrl, 'POST', '/api/boards/999/items', { title: 'ok' }), 404, /Board not found/);
+    assertError(await call(baseUrl, 'POST', '/api/boards/abc/items', { title: 'ok' }), 404, /Board not found/);
+
+    // Nothing was created.
+    const state = await getState(baseUrl, 1);
+    assert.equal(state.items.length, 11);
+    assert.deepEqual(itemIds(state), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.equal((await getState(baseUrl, 2)).items.length, 8);
+  });
+});
+
+test('item PATCH rejects invalid input with 400 and leaves the item untouched', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+    const original = findItem(before, 1);
+
+    const invalidPatches = [
+      { title: '' },
+      { title: '   ' },
+      { title: 'T'.repeat(141) },
+      { title: null },
+      { title: 42 },
+      { quantity: 'Q'.repeat(61) },
+      { quantity: 5 },
+      { description: 'D'.repeat(2001) },
+      { description: null },
+      { dueDate: '2027-02-30' },
+      { dueDate: '2027-02-29' }, // 2027 is not a leap year
+      { dueDate: 'not-a-date' },
+      { dueDate: 20270203 },
+      { statusId: 6 }, // status of board 2
+      { statusId: 999 },
+      { statusId: '2' },
+      { statusId: null },
+      { groupId: 3 }, // group of board 2
+      { groupId: 999 },
+      { groupId: '1' },
+      { priority: 'Critical' },
+      { priority: 'high' },
+      { priority: null },
+      { assigneeIds: 'people' },
+      { assigneeIds: [999] },
+      { assigneeIds: ['1'] },
+      { assigneeIds: [1.5] },
+      { assigneeIds: [0] },
+      { assigneeIds: [null] },
+      { position: -1 },
+      { position: -0.5 },
+      { position: '5' },
+      { position: null },
+      { position: true },
+    ];
+    for (const body of invalidPatches) {
+      assertError(await call(baseUrl, 'PATCH', '/api/items/1', body), 400);
+    }
+    // Non-object body.
+    assertError(await call(baseUrl, 'PATCH', '/api/items/1', [1, 2]), 400, /JSON object/);
+
+    // Unknown item -> 404, checked before body validation.
+    assertError(await call(baseUrl, 'PATCH', '/api/items/999', { title: 'Nope' }), 404, /Item not found/);
+    assertError(await call(baseUrl, 'PATCH', '/api/items/abc', { title: 'Nope' }), 404, /Item not found/);
+    assertError(await call(baseUrl, 'PATCH', '/api/items/0', { title: 'Nope' }), 404, /Item not found/);
+
+    // The item (including timestamps and position) is exactly as before.
+    const after = await getState(baseUrl, 1);
+    assert.deepEqual(after.items, before.items);
+  });
+});
+
+test('DELETE item removes it and its assignee links; deleting again is 404', async () => {
+  await withServer({}, async ({ baseUrl, app }) => {
+    const count = (sql, ...params) => app.locals.db.prepare(sql).get(...params).c;
+    assert.equal(count('SELECT COUNT(*) AS c FROM item_assignees WHERE item_id = 2'), 2);
+    assert.equal(count('SELECT COUNT(*) AS c FROM item_assignees'), 25); // 14 on board 1 + 11 on board 2
+
+    assert.deepEqual(expectJson(await call(baseUrl, 'DELETE', '/api/items/2')), { ok: true });
+
+    const state = await getState(baseUrl, 1);
+    assert.equal(state.items.length, 10);
+    assert.equal(state.meta.itemCount, 10);
+    assert.equal(findItem(state, 2), undefined);
+    assert.deepEqual(itemIds(state), [1, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.equal(count('SELECT COUNT(*) AS c FROM item_assignees WHERE item_id = 2'), 0);
+    assert.equal(count('SELECT COUNT(*) AS c FROM item_assignees'), 23); // 25 - the 2 links of item 2
+    assert.equal(count('SELECT COUNT(*) AS c FROM items WHERE id = 2'), 0);
+
+    assertError(await call(baseUrl, 'DELETE', '/api/items/2'), 404, /Item not found/);
+    assertError(await call(baseUrl, 'DELETE', '/api/items/abc'), 404, /Item not found/);
+
+    // Board summaries reflect the deletion.
+    const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(boards.map((board) => board.itemCount), [10, 8]);
+
+    // The next created item appends after the current max (10 -> 11), reusing no id.
+    const created = expectJson(await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'After delete' }), 201).item;
+    assert.equal(created.id, 20);
+    assert.equal(created.position, 11);
+    // Board 2 is untouched.
+    assert.equal((await getState(baseUrl, 2)).items.length, 8);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Length / date boundaries
+// ---------------------------------------------------------------------------
+
+test('length limits and calendar dates are enforced at the boundaries', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // ---- items ------------------------------------------------------------
+    const longItem = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', {
+        title: 'T'.repeat(140),
+        quantity: 'Q'.repeat(60),
+        description: 'D'.repeat(2000),
+        dueDate: '2028-02-29', // leap day
+      }),
+      201,
+    ).item;
+    assert.equal(longItem.title.length, 140);
+    assert.equal(longItem.quantity.length, 60);
+    assert.equal(longItem.description.length, 2000);
+    assert.equal(longItem.dueDate, '2028-02-29');
+    assert.equal(longItem.position, 11);
+
+    assertError(await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'T'.repeat(141) }), 400);
+    assertError(await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'ok', quantity: 'Q'.repeat(61) }), 400);
+    assertError(await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'ok', description: 'D'.repeat(2001) }), 400);
+
+    for (const badDate of [
+      '2027-02-29', // not a leap year
+      '2028-02-30',
+      '2027-00-10',
+      '2027-13-01',
+      '2027-04-31',
+      '2027-1-01',
+      '03/02/2027',
+      '2027-02-03T00:00:00.000Z',
+      ' 2027-02-03',
+      '2027-02-03 ',
+    ]) {
+      assertError(await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'ok', dueDate: badDate }), 400);
+    }
+
+    for (const goodDate of ['2027-01-01', '2027-12-31', '2028-02-29', '2027-02-03']) {
+      const item = expectJson(
+        await call(baseUrl, 'POST', '/api/boards/1/items', { title: `Due ${goodDate}`, dueDate: goodDate }),
+        201,
+      ).item;
+      assert.equal(item.dueDate, goodDate);
+    }
+    // Trimming applies to titles (and board/person names), not to dates.
+    const trimmed = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', { title: '  Trim me  ' }),
+      201,
+    ).item;
+    assert.equal(trimmed.title, 'Trim me');
+
+    // ---- boards -----------------------------------------------------------
+    const longBoard = expectJson(
+      await call(baseUrl, 'POST', '/api/boards', { name: 'B'.repeat(80), icon: '🚀' }),
+      201,
+    );
+    assert.equal(longBoard.board.name.length, 80);
+    assert.equal(longBoard.board.icon, '🚀');
+    assertError(await call(baseUrl, 'POST', '/api/boards', { name: 'B'.repeat(81) }), 400);
+    assertError(await call(baseUrl, 'PATCH', `/api/boards/${longBoard.board.id}`, { name: '' }), 400);
+    assertError(await call(baseUrl, 'PATCH', `/api/boards/${longBoard.board.id}`, { name: 'B'.repeat(81) }), 400);
+
+    // ---- people -----------------------------------------------------------
+    const longPerson = expectJson(
+      await call(baseUrl, 'POST', '/api/people', { name: 'P'.repeat(80), role: 'R'.repeat(60) }),
+      201,
+    ).person;
+    assert.equal(longPerson.name.length, 80);
+    assert.equal(longPerson.role.length, 60);
+    assert.equal(longPerson.initials, 'PP');
+    assertError(await call(baseUrl, 'POST', '/api/people', { name: 'P'.repeat(81) }), 400);
+    assertError(await call(baseUrl, 'POST', '/api/people', { name: 'Ok', role: 'R'.repeat(61) }), 400);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Board settings
+// ---------------------------------------------------------------------------
+
+test('board settings PATCH validates the final combined state (divide rule)', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const conflict = 'Divide by and Kanban column cannot use the same field.';
+
+    // status/group -> kanban priority is fine (divideBy stays group).
+    let state = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1', { kanbanColumn: 'priority' }));
+    assert.equal(state.board.kanbanColumn, 'priority');
+    assert.equal(state.board.divideBy, 'group');
+    assert.equal(state.board.divideEnabled, true);
+    assert.notEqual(state.board.updatedAt, '2027-02-01T08:00:00.000Z');
+    assertIso(state.board.updatedAt);
+    assert.equal(state.items.length, 11);
+    assert.equal(state.groups.length, 2);
+    assert.equal(state.statuses.length, 5);
+    assert.equal(state.people.length, 6);
+    assert.deepEqual(state.currentUser, EXPECTED_PEOPLE[5]);
+
+    // divideBy priority now collides with kanbanColumn priority.
+    assertError(await call(baseUrl, 'PATCH', '/api/boards/1', { divideBy: 'priority' }), 400, conflict);
+    state = await getState(baseUrl, 1);
+    assert.equal(state.board.kanbanColumn, 'priority');
+    assert.equal(state.board.divideBy, 'group');
+
+    // Switching both fields together succeeds.
+    state = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1', { divideBy: 'priority', kanbanColumn: 'status' }));
+    assert.equal(state.board.kanbanColumn, 'status');
+    assert.equal(state.board.divideBy, 'priority');
+
+    // kanbanColumn priority while divideBy is already priority -> conflict.
+    assertError(await call(baseUrl, 'PATCH', '/api/boards/1', { kanbanColumn: 'priority' }), 400, conflict);
+    // Fixing both together works.
+    state = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1', { kanbanColumn: 'priority', divideBy: 'group' }));
+    assert.equal(state.board.kanbanColumn, 'priority');
+    assert.equal(state.board.divideBy, 'group');
+
+    // Disabling divide allows divideBy === kanbanColumn anyway...
+    state = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1', { divideEnabled: false, divideBy: 'priority' }));
+    assert.equal(state.board.divideEnabled, false);
+    assert.equal(state.board.divideBy, 'priority');
+    assert.equal(state.board.kanbanColumn, 'priority');
+
+    // ...but re-enabling without moving divideBy is rejected.
+    assertError(await call(baseUrl, 'PATCH', '/api/boards/1', { divideEnabled: true }), 400, conflict);
+    state = await getState(baseUrl, 1);
+    assert.equal(state.board.divideEnabled, false);
+    assert.equal(state.board.divideBy, 'priority');
+
+    // Re-enable with a compatible divideBy in the same PATCH.
+    state = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1', { divideEnabled: true, divideBy: 'group' }));
+    assert.equal(state.board.divideEnabled, true);
+    assert.equal(state.board.divideBy, 'group');
+    assert.equal(state.board.kanbanColumn, 'priority');
+
+    // Invalid values are rejected and change nothing.
+    const before = await getState(baseUrl, 1);
+    for (const body of [
+      { kanbanColumn: 'group' },
+      { kanbanColumn: 'owner' },
+      { kanbanColumn: null },
+      { divideBy: 'owner' },
+      { divideBy: null },
+      { divideEnabled: 'yes' },
+      { divideEnabled: 1 },
+      { divideEnabled: null },
+      { name: '' },
+      { name: '   ' },
+      { name: 'B'.repeat(81) },
+      { name: 7 },
+      { icon: 'X'.repeat(9) },
+      { icon: 12 },
+      { icon: null },
+      { icon: '' },
+    ]) {
+      assertError(await call(baseUrl, 'PATCH', '/api/boards/1', body), 400);
+    }
+    assert.deepEqual(await getState(baseUrl, 1), before);
+
+    // 404s.
+    assertError(await call(baseUrl, 'PATCH', '/api/boards/999', { name: 'x' }), 404, /Board not found/);
+    assertError(await call(baseUrl, 'PATCH', '/api/boards/abc', { name: 'x' }), 404, /Board not found/);
+  });
+});
+
+test('PATCH board updates name/icon and keeps settings, groups, statuses and items intact', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 2);
+    const renamed = expectJson(
+      await call(baseUrl, 'PATCH', '/api/boards/2', { name: '  Spring Launch  ', icon: '🌸' }),
+    );
+    assert.equal(renamed.board.id, 2);
+    assert.equal(renamed.board.name, 'Spring Launch');
+    assert.equal(renamed.board.icon, '🌸');
+    assert.equal(renamed.board.kanbanColumn, 'status');
+    assert.equal(renamed.board.divideEnabled, true);
+    assert.equal(renamed.board.divideBy, 'group');
+    assert.notEqual(renamed.board.updatedAt, before.board.updatedAt);
+    assert.equal(renamed.board.createdAt, before.board.createdAt);
+    assertIso(renamed.board.updatedAt);
+    assert.deepEqual(renamed.groups, before.groups);
+    assert.deepEqual(renamed.statuses, before.statuses);
+    assert.deepEqual(renamed.priorities, before.priorities);
+    assert.deepEqual(renamed.people, before.people);
+    assert.deepEqual(renamed.currentUser, before.currentUser);
+    assert.deepEqual(renamed.items, before.items);
+    assert.deepEqual(renamed.meta, { itemCount: 8, teamCount: 6 });
+
+    // Omitted fields stay unchanged.
+    const onlyName = expectJson(await call(baseUrl, 'PATCH', '/api/boards/2', { name: 'Spring Launch 2027' }));
+    assert.equal(onlyName.board.name, 'Spring Launch 2027');
+    assert.equal(onlyName.board.icon, '🌸');
+    assertIso(onlyName.board.updatedAt);
+
+    const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(
+      boards.map((board) => [board.id, board.name, board.icon, board.itemCount]),
+      [
+        [1, 'ABC February Catering', '🧁', 11],
+        [2, 'Spring Launch 2027', '🌸', 8],
+      ],
+    );
+    // Board 1 untouched.
+    assert.equal((await getState(baseUrl, 1)).board.name, 'ABC February Catering');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Board create / delete
+// ---------------------------------------------------------------------------
+
+test('POST board creates the default Phase content, an empty board and appears in the board list', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const created = expectJson(
+      await call(baseUrl, 'POST', '/api/boards', { name: '  Client Onboarding  ' }),
+      201,
+    );
+    assert.deepEqual(Object.keys(created).sort(), ['board', 'currentUser', 'groups', 'items', 'meta', 'people', 'priorities', 'statuses']);
+    assert.equal(created.board.id, 3);
+    assert.equal(created.board.name, 'Client Onboarding');
+    assert.equal(created.board.icon, '📋');
+    assert.equal(created.board.kanbanColumn, 'status');
+    assert.equal(created.board.divideEnabled, true);
+    assert.equal(created.board.divideBy, 'group');
+    assertIso(created.board.createdAt);
+    assertIso(created.board.updatedAt);
+    assert.equal(created.board.createdAt, created.board.updatedAt);
+
+    assert.deepEqual(created.groups, [
+      { id: 5, name: 'Phase 1', color: '#579bfc', position: 0 },
+      { id: 6, name: 'Phase 2', color: '#a25ddc', position: 1 },
+    ]);
+    assert.deepEqual(created.statuses, [
+      { id: 11, name: 'Not started', color: '#c4c4c4', position: 0 },
+      { id: 12, name: 'In progress', color: '#fdab3d', position: 1 },
+      { id: 13, name: 'In review', color: '#a25ddc', position: 2 },
+      { id: 14, name: 'Done', color: '#00c875', position: 3 },
+      { id: 15, name: 'Stuck', color: '#e2445c', position: 4 },
+    ]);
+    assert.deepEqual(created.priorities, EXPECTED_PRIORITIES);
+    assert.deepEqual(created.people, EXPECTED_PEOPLE);
+    assert.deepEqual(created.currentUser, EXPECTED_PEOPLE[5]);
+    assert.deepEqual(created.items, []);
+    assert.deepEqual(created.meta, { itemCount: 0, teamCount: 6 });
+
+    // The new board is listed last (id order) with itemCount 0.
+    let { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(
+      boards.map((board) => [board.id, board.name, board.icon, board.itemCount]),
+      [
+        [1, 'ABC February Catering', '🧁', 11],
+        [2, 'Spring Product Launch', '🚀', 8],
+        [3, 'Client Onboarding', '📋', 0],
+      ],
+    );
+    assertIso(boards[2].updatedAt);
+
+    // GET returns the same payload.
+    assert.deepEqual(await getState(baseUrl, 3), created);
+
+    // Explicit icon works; omitted icon defaults to 📋.
+    const second = expectJson(await call(baseUrl, 'POST', '/api/boards', { name: 'Rocket', icon: '🚀' }), 201);
+    assert.equal(second.board.id, 4);
+    assert.equal(second.board.icon, '🚀');
+    assert.deepEqual(second.groups.map((group) => group.id), [7, 8]);
+    assert.deepEqual(second.statuses.map((status) => status.id), [16, 17, 18, 19, 20]);
+
+    // Invalid creates: nothing is added.
+    const invalidCreates = [
+      {},
+      { name: '' },
+      { name: '   ' },
+      { name: 'B'.repeat(81) },
+      { name: 7 },
+      { name: null },
+      { name: 'Ok', icon: 'X'.repeat(9) },
+      { name: 'Ok', icon: 12 },
+      { name: 'Ok', icon: null },
+      { name: 'Ok', icon: '' },
+    ];
+    for (const body of invalidCreates) {
+      assertError(await call(baseUrl, 'POST', '/api/boards', body), 400);
+    }
+    assertError(await call(baseUrl, 'POST', '/api/boards', [1, 2]), 400, /JSON object/);
+    ({ boards } = expectJson(await call(baseUrl, 'GET', '/api/boards')));
+    assert.equal(boards.length, 4);
+
+    // First item on an empty board: position 0, Phase 1 / Not started / Medium defaults.
+    const firstItem = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/3/items', { title: 'Kickoff call' }),
+      201,
+    ).item;
+    assert.equal(firstItem.id, 20);
+    assert.equal(firstItem.boardId, 3);
+    assert.equal(firstItem.position, 0);
+    assert.equal(firstItem.groupId, 5);
+    assert.equal(firstItem.statusId, 11);
+    assert.equal(firstItem.priority, 'Medium');
+    assert.deepEqual(firstItem.assigneeIds, []);
+    const secondItem = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/3/items', { title: 'Collect requirements' }),
+      201,
+    ).item;
+    assert.equal(secondItem.id, 21);
+    assert.equal(secondItem.position, 1);
+    const board3 = await getState(baseUrl, 3);
+    assert.deepEqual(itemIds(board3), [20, 21]);
+    assert.equal(board3.meta.itemCount, 2);
+    ({ boards } = expectJson(await call(baseUrl, 'GET', '/api/boards')));
+    assert.equal(boards.find((board) => board.id === 3).itemCount, 2);
+  });
+});
+
+test('DELETE board cascades its content, returns activeBoardId, and refuses to delete the only board', async () => {
+  await withServer({}, async ({ baseUrl, app }) => {
+    const count = (sql, ...params) => app.locals.db.prepare(sql).get(...params).c;
+    assert.equal(app.locals.db.pragma('foreign_keys', { simple: true }), 1);
+    assert.equal(count('SELECT COUNT(*) AS c FROM item_assignees'), 25);
+
+    // Delete board 2 (not the lowest id): caller is pointed at the lowest remaining board.
+    assert.deepEqual(expectJson(await call(baseUrl, 'DELETE', '/api/boards/2')), { ok: true, activeBoardId: 1 });
+    assert.equal(count('SELECT COUNT(*) AS c FROM "groups" WHERE board_id = 2'), 0);
+    assert.equal(count('SELECT COUNT(*) AS c FROM statuses WHERE board_id = 2'), 0);
+    assert.equal(count('SELECT COUNT(*) AS c FROM items WHERE board_id = 2'), 0);
+    assert.equal(count('SELECT COUNT(*) AS c FROM item_assignees WHERE item_id BETWEEN 12 AND 19'), 0);
+    assert.equal(count('SELECT COUNT(*) AS c FROM item_assignees'), 14); // board 1 links remain
+    assert.equal(count('SELECT COUNT(*) AS c FROM people'), 6); // people are global
+
+    assertError(await call(baseUrl, 'GET', '/api/boards/2'), 404, /Board not found/);
+    let { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(boards.map((board) => [board.id, board.name, board.itemCount]), [[1, 'ABC February Catering', 11]]);
+    assert.deepEqual(itemIds(await getState(baseUrl, 1)), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+    // Deleting the only remaining board is refused; state is unchanged.
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/1'), 400, /only board/i);
+    ({ boards } = expectJson(await call(baseUrl, 'GET', '/api/boards')));
+    assert.equal(boards.length, 1);
+    assert.equal((await getState(baseUrl, 1)).items.length, 11);
+
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/999'), 404, /Board not found/);
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/abc'), 404, /Board not found/);
+  });
+
+  // Deleting the lowest-id board points the caller at the next remaining board.
+  await withServer({}, async ({ baseUrl }) => {
+    assert.deepEqual(expectJson(await call(baseUrl, 'DELETE', '/api/boards/1')), { ok: true, activeBoardId: 2 });
+    const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(boards.map((board) => [board.id, board.name, board.itemCount]), [[2, 'Spring Product Launch', 8]]);
+    assert.equal((await getState(baseUrl, 2)).items.length, 8);
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/2'), 400, /only board/i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// People
+// ---------------------------------------------------------------------------
+
+test('POST people invites a teammate with derived initials, colour, default role and null avatar', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const jamie = expectJson(
+      await call(baseUrl, 'POST', '/api/people', { name: '  Jamie Rivera  ', role: '  Designer  ' }),
+      201,
+    );
+    assert.deepEqual(Object.keys(jamie), ['person']);
+    assert.deepEqual(jamie.person, {
+      id: 7,
+      name: 'Jamie Rivera',
+      role: 'Designer',
+      initials: 'JR',
+      color: '#e2445c', // 7th person -> palette index 6
+      avatarUrl: null,
+    });
+
+    // Omitted role -> "Team member"; multi-word initials use first + last word.
+    const pat = expectJson(await call(baseUrl, 'POST', '/api/people', { name: 'Pat Lee' }), 201).person;
+    assert.deepEqual(pat, {
+      id: 8,
+      name: 'Pat Lee',
+      role: 'Team member',
+      initials: 'PL',
+      color: '#0086c0',
+      avatarUrl: null,
+    });
+
+    // Blank role -> default; three-word name -> first + last initials.
+    const mary = expectJson(
+      await call(baseUrl, 'POST', '/api/people', { name: 'Mary Jane Watson', role: '   ' }),
+      201,
+    ).person;
+    assert.equal(mary.id, 9);
+    assert.equal(mary.name, 'Mary Jane Watson');
+    assert.equal(mary.role, 'Team member');
+    assert.equal(mary.initials, 'MW');
+    assert.equal(mary.color, '#00c875');
+    assert.equal(mary.avatarUrl, null);
+
+    // Single-word name -> first two letters.
+    const solo = expectJson(await call(baseUrl, 'POST', '/api/people', { name: 'Solo' }), 201).person;
+    assert.equal(solo.id, 10);
+    assert.equal(solo.initials, 'SO');
+    assert.equal(solo.color, '#ffcb00');
+
+    // GET /api/people lists everyone in id order.
+    const { people } = expectJson(await call(baseUrl, 'GET', '/api/people'));
+    assert.equal(people.length, 10);
+    assert.deepEqual(people.slice(0, 6), EXPECTED_PEOPLE);
+    assert.deepEqual(people.slice(6), [jamie.person, pat, mary, solo]);
+
+    // Board payloads include the new teammates and keep Alex Morgan as currentUser.
+    const board = await getState(baseUrl, 1);
+    assert.equal(board.people.length, 10);
+    assert.equal(board.meta.teamCount, 10);
+    assert.deepEqual(board.people, people);
+    assert.deepEqual(board.currentUser, EXPECTED_PEOPLE[5]);
+    assert.equal(board.items.length, 11);
+
+    // New person can be assigned to an item.
+    const item = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/1', { assigneeIds: [1, 7] }),
+    ).item;
+    assert.deepEqual(item.assigneeIds, [1, 7]);
+    assert.deepEqual(item.assignees.map((person) => person.name), ['Ruby Lancaster', 'Jamie Rivera']);
+    assert.equal(item.assignees[1].avatarUrl, null);
+
+    // Invalid invites: 400 and no new people.
+    for (const body of [
+      {},
+      { name: '' },
+      { name: '   ' },
+      { name: 'P'.repeat(81) },
+      { name: 7 },
+      { name: null },
+      { name: 'Ok', role: 5 },
+      { name: 'Ok', role: 'R'.repeat(61) },
+    ]) {
+      assertError(await call(baseUrl, 'POST', '/api/people', body), 400);
+    }
+    assertError(await call(baseUrl, 'POST', '/api/people', [1, 2]), 400, /JSON object/);
+    assert.equal(expectJson(await call(baseUrl, 'GET', '/api/people')).people.length, 10);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reset
+// ---------------------------------------------------------------------------
+
+test('POST reset wipes all data, restores the exact seed payload and restarts ids at 1', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const initial = {
+      boards: expectJson(await call(baseUrl, 'GET', '/api/boards')),
+      people: expectJson(await call(baseUrl, 'GET', '/api/people')),
+      board1: await getState(baseUrl, 1),
+      board2: await getState(baseUrl, 2),
+    };
+
+    // Mutate across every table.
+    const tempBoard = expectJson(await call(baseUrl, 'POST', '/api/boards', { name: 'Temporary' }), 201);
+    assert.equal(tempBoard.board.id, 3);
+    expectJson(await call(baseUrl, 'POST', '/api/boards/3/items', { title: 'Temporary item' }), 201);
+    expectJson(await call(baseUrl, 'POST', '/api/people', { name: 'Temp Person' }), 201);
+    expectJson(await call(baseUrl, 'PATCH', '/api/boards/1', { name: 'Changed', kanbanColumn: 'priority' }));
+    expectJson(await call(baseUrl, 'PATCH', '/api/items/1', { title: 'Changed title', statusId: 5 }));
+    expectJson(await call(baseUrl, 'DELETE', '/api/items/2'));
+    expectJson(await call(baseUrl, 'DELETE', '/api/boards/2'));
+
+    assert.equal(expectJson(await call(baseUrl, 'GET', '/api/boards')).boards.length, 2);
+    assert.equal(expectJson(await call(baseUrl, 'GET', '/api/people')).people.length,7);
+    assert.equal((await getState(baseUrl, 1)).board.name, 'Changed');
+    assert.equal((await getState(baseUrl, 1)).items.length, 10);
+    assertError(await call(baseUrl, 'GET', '/api/boards/2'), 404);
+
+    // Reset.
+    assert.deepEqual(expectJson(await call(baseUrl, 'POST', '/api/reset')), { ok: true });
+
+    // Everything is byte-for-byte the original seed payload.
+    assert.deepEqual(expectJson(await call(baseUrl, 'GET', '/api/boards')), initial.boards);
+    assert.deepEqual(expectJson(await call(baseUrl, 'GET', '/api/people')), initial.people);
+    assert.deepEqual(await getState(baseUrl, 1), initial.board1);
+    assert.deepEqual(await getState(baseUrl, 2), initial.board2);
+
+    // Ids restart from 1 for every table (people 7, board 3, group 5, status 11, item 20).
+    const freshBoard = expectJson(await call(baseUrl, 'POST', '/api/boards', { name: 'Fresh Board' }), 201);
+    assert.equal(freshBoard.board.id, 3);
+    assert.deepEqual(freshBoard.groups.map((group) => group.id), [5, 6]);
+    assert.deepEqual(freshBoard.statuses.map((status) => status.id), [11, 12, 13, 14, 15]);
+    const freshPerson = expectJson(await call(baseUrl, 'POST', '/api/people', { name: 'Fresh Person' }), 201).person;
+    assert.equal(freshPerson.id, 7);
+    assert.equal(freshPerson.color, '#e2445c');
+    const freshItem = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'Fresh item' }),
+      201,
+    ).item;
+    assert.equal(freshItem.id, 20);
+    assert.equal(freshItem.position, 11);
+
+    // A second reset is deterministic again.
+    expectJson(await call(baseUrl, 'POST', '/api/reset'));
+    assert.deepEqual(await getState(baseUrl, 1), initial.board1);
+    assert.deepEqual(await getState(baseUrl, 2), initial.board2);
+    assert.deepEqual(expectJson(await call(baseUrl, 'GET', '/api/people')), initial.people);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 404s and malformed bodies
+// ---------------------------------------------------------------------------
+
+test('unknown ids and unknown API routes return JSON 404 errors', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // Known resources with missing / malformed ids: specific 404 message.
+    const missingBoardCases = [
+      ['GET', '/api/boards/999'],
+      ['GET', '/api/boards/abc'],
+      ['GET', '/api/boards/0'],
+      ['GET', '/api/boards/-1'],
+      ['GET', '/api/boards/1.5'],
+      ['GET', '/api/boards/999999999999999999999'],
+      ['PATCH', '/api/boards/999', { name: 'x' }],
+      ['DELETE', '/api/boards/999'],
+      ['POST', '/api/boards/999/items', { title: 'x' }],
+    ];
+    for (const [method, pathname, body] of missingBoardCases) {
+      assertError(await call(baseUrl, method, pathname, body), 404, 'Board not found.');
+    }
+    const missingItemCases = [
+      ['PATCH', '/api/items/999', { title: 'x' }],
+      ['DELETE', '/api/items/999'],
+      ['PATCH', '/api/items/abc', { title: 'x' }],
+      ['DELETE', '/api/items/abc'],
+    ];
+    for (const [method, pathname, body] of missingItemCases) {
+      assertError(await call(baseUrl, method, pathname, body), 404, 'Item not found.');
+    }
+
+    // Unknown routes / methods under /api: generic JSON 404.
+    const unknownRouteCases = [
+      ['GET', '/api'],
+      ['GET', '/api/'],
+      ['GET', '/api/nope'],
+      ['POST', '/api/health'],
+      ['PUT', '/api/boards/1'],
+      ['DELETE', '/api/people'],
+      ['GET', '/api/items/1'],
+      ['GET', '/api/boards/1/items'],
+      ['GET', '/api/boards/1/unknown'],
+      ['PATCH', '/api/boards'],
+      ['POST', '/api/boards/1'],
+    ];
+    for (const [method, pathname, body] of unknownRouteCases) {
+      assertError(await call(baseUrl, method, pathname, body), 404, 'Not found.');
+    }
+
+    // The API is still healthy and untouched.
+    assert.equal((await getState(baseUrl, 1)).items.length, 11);
+    assert.deepEqual(expectJson(await call(baseUrl, 'GET', '/api/health')), { ok: true });
+  });
+});
+
+test('malformed JSON bodies return 400 JSON errors without changing state', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+    const json = { 'Content-Type': 'application/json' };
+
+    const malformed = [
+      ['POST', '/api/boards', '{not json'],
+      ['POST', '/api/boards', '{"name": }'],
+      ['POST', '/api/people', '{"name": "x",}'],
+      ['POST', '/api/boards/1/items', '{"title": "x"'],
+      ['PATCH', '/api/items/1', '{"title": }'],
+      ['POST', '/api/reset', 'not json'],
+    ];
+    for (const [method, pathname, raw] of malformed) {
+      const result = await callRaw(baseUrl, method, pathname, raw, json);
+      assertError(result, 400, 'Request body must be valid JSON.');
+    }
+
+    // Valid JSON that is not an object: primitives fail JSON parsing (strict mode),
+    // arrays reach the handler and fail the object check.
+    for (const raw of ['null', '"text"', '123', 'true']) {
+      assertError(await callRaw(baseUrl, 'POST', '/api/boards', raw, json), 400, /JSON/);
+    }
+    assertError(await callRaw(baseUrl, 'POST', '/api/boards', '[1, 2]', json), 400, /JSON object/);
+    assertError(await callRaw(baseUrl, 'PATCH', '/api/items/1', '[]', json), 400, /JSON object/);
+
+    // Empty body with a JSON content type is a bad request, not a crash.
+    const empty = await callRaw(baseUrl, 'POST', '/api/boards', '', json);
+    assert.equal(empty.status, 400);
+    assert.equal(typeof empty.data.error, 'string');
+
+    // No state changed, and the server still accepts valid requests.
+    assert.deepEqual(await getState(baseUrl, 1), before);
+    const after = expectJson(await call(baseUrl, 'PATCH', '/api/items/1', { title: 'Still works' }));
+    assert.equal(after.item.title, 'Still works');
+    assert.equal(after.item.position, 0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Static files + SPA fallback
+// ---------------------------------------------------------------------------
+
+test('static files are served and non-API GETs fall back to index.html without swallowing API 404s', async () => {
+  const tmpPublic = fs.mkdtempSync(path.join(os.tmpdir(), 'boardly-public-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpPublic, 'index.html'),
+      '<!doctype html><html><body><div id="app">Boardly fallback shell</div></body></html>',
+    );
+    fs.writeFileSync(path.join(tmpPublic, 'app.js'), 'window.__boardlyTest = true;\n');
+    fs.mkdirSync(path.join(tmpPublic, 'assets'));
+    fs.writeFileSync(path.join(tmpPublic, 'assets', 'note.txt'), 'static asset body');
+
+    await withServer({ publicDir: tmpPublic }, async ({ baseUrl }) => {
+      // Static files (index at /, asset, js).
+      const root = await call(baseUrl, 'GET', '/');
+      assert.equal(root.status, 200);
+      assert.match(root.headers.get('content-type') ?? '', /text\/html/);
+      assert.match(root.text, /Boardly fallback shell/);
+
+      const js = await call(baseUrl, 'GET', '/app.js');
+      assert.equal(js.status, 200);
+      assert.match(js.headers.get('content-type') ?? '', /javascript/);
+      assert.match(js.text, /__boardlyTest/);
+
+      const asset = await call(baseUrl, 'GET', '/assets/note.txt');
+      assert.equal(asset.status, 200);
+      assert.equal(asset.text, 'static asset body');
+
+      // Extension-less non-API GETs fall back to index.html for HTML-accepting clients.
+      for (const [pathname, headers] of [
+        ['/boards/42', { Accept: 'text/html,application/xhtml+xml' }],
+        ['/some/client/route', { Accept: 'text/html' }],
+        ['/deep/nested/path', {}], // fetch's default Accept: */*
+      ]) {
+        const fallback = await call(baseUrl, 'GET', pathname, undefined, headers);
+        assert.equal(fallback.status, 200, `${pathname} should fall back to index.html`);
+        assert.match(fallback.headers.get('content-type') ?? '', /text\/html/);
+        assert.match(fallback.text, /Boardly fallback shell/);
+      }
+
+      // Missing static files stay 404 (never index.html).
+      assertError(await call(baseUrl, 'GET', '/assets/missing.png'), 404);
+      assertError(await call(baseUrl, 'GET', '/missing.js'), 404);
+      assertError(await call(baseUrl, 'GET', '/data.json', undefined, { Accept: 'text/html' }), 404);
+      assertError(await call(baseUrl, 'POST', '/some/route'), 404);
+      // API routes are never swallowed by the SPA fallback.
+      assertError(await call(baseUrl, 'GET', '/api/nope', undefined, { Accept: 'text/html' }), 404);
+      assertError(await call(baseUrl, 'GET', '/api', undefined, { Accept: 'text/html' }), 404);
+      const boards = expectJson(await call(baseUrl, 'GET', '/api/boards', undefined, { Accept: 'text/html' }));
+      assert.equal(boards.boards.length, 2);
+    });
+
+    // Without an index.html the fallback simply 404s as JSON.
+    const emptyPublic = fs.mkdtempSync(path.join(os.tmpdir(), 'boardly-empty-public-'));
+    try {
+      await withServer({ publicDir: emptyPublic }, async ({ baseUrl }) => {
+        assertError(await call(baseUrl, 'GET', '/'), 404);
+        assertError(await call(baseUrl, 'GET', '/some/route', undefined, { Accept: 'text/html' }), 404);
+        const health = expectJson(await call(baseUrl, 'GET', '/api/health'));
+        assert.deepEqual(health, { ok: true });
+      });
+    } finally {
+      fs.rmSync(emptyPublic, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpPublic, { recursive: true, force: true });
+  }
+});

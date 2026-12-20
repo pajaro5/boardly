@@ -1,0 +1,1012 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7fb">
+  <meta name="description" content="Boardly — a bright, simple project Kanban board inspired by monday.com. Organize catering orders and project work by status, group and priority.">
+  <title>Boardly — Project Kanban</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <!-- Inline icon sprite: all icons are local SVGs, no icon font or CDN. -->
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" focusable="false">
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M7 4 4 7M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="19" cy="12" r="1.25"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><path d="m21 8-9-5-9 5 9 5 9-5Z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/></symbol>
+    <symbol id="i-comment" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2-7 4 14 2-7h6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M4 21V4a1 1 0 0 1 1-1h10l-2 4 2 4H5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h.01"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 2 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></symbol>
+  </svg>
+
+  <div id="app" class="app-shell" x-data="app" x-cloak @keydown.escape.window="onEscape()">
+    <!-- Loading skeleton -->
+    <div class="app-loading" x-show="loading" aria-live="polite" aria-label="Loading board">
+      <div class="loading-topbar">
+        <div class="skeleton skeleton-logo"></div>
+        <div class="skeleton skeleton-title"></div>
+        <div class="loading-topbar-right">
+          <div class="skeleton skeleton-pill"></div>
+          <div class="skeleton skeleton-avatar"></div>
+        </div>
+      </div>
+      <div class="loading-tabs">
+        <div class="skeleton skeleton-tab"></div>
+        <div class="skeleton skeleton-tab"></div>
+        <div class="skeleton skeleton-tab"></div>
+        <div class="skeleton skeleton-tab skeleton-tab-active"></div>
+      </div>
+      <div class="loading-toolbar">
+        <div class="skeleton skeleton-button"></div>
+        <div class="skeleton skeleton-search"></div>
+        <div class="skeleton skeleton-filter"></div>
+      </div>
+      <div class="loading-board">
+        <div class="loading-group-head"><div class="skeleton skeleton-group-title"></div></div>
+        <div class="loading-lanes">
+          <template x-for="n in 5" :key="n">
+            <div class="loading-lane">
+              <div class="skeleton skeleton-lane-head"></div>
+              <div class="skeleton skeleton-card"></div>
+              <div class="skeleton skeleton-card skeleton-card-short"></div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- Fatal load error -->
+    <div class="app-error" x-show="!loading && loadError" role="alert">
+      <div class="app-error-icon"><svg class="icon"><use href="#i-alert"></use></svg></div>
+      <h1 class="app-error-title">We couldn't load your board</h1>
+      <p class="app-error-text" x-text="loadError || 'Something went wrong while talking to the board service.'"></p>
+      <button class="btn btn-primary" type="button" @click="loadApp()">
+        <svg class="icon icon-sm"><use href="#i-refresh"></use></svg>
+        <span>Try again</span>
+      </button>
+    </div>
+
+    <!-- Application chrome -->
+    <div class="app-content" x-show="!loading && !loadError">
+      <header class="topbar">
+        <div class="topbar-left">
+          <a class="brand" href="/" @click.prevent="closeMenus()" aria-label="Boardly home">
+            <img class="brand-mark" src="/assets/logo.svg" width="32" height="32" alt="">
+            <span class="brand-name">Boardly</span>
+          </a>
+          <span class="topbar-divider" aria-hidden="true"></span>
+          <div class="board-switcher" @click.outside="closeMenus($event)">
+            <button class="board-title-btn" type="button" data-testid="board-title" @click="toggleMenu('board')" :aria-expanded="openMenu === 'board'" aria-haspopup="menu" aria-label="Switch or manage board">
+              <span class="board-title-emoji" x-text="board ? (board.icon || '📋') : '📋'"></span>
+              <span class="board-title" x-text="board ? board.name : 'Loading board'"></span>
+              <svg class="icon icon-sm board-title-caret" :class="{ 'is-open': openMenu === 'board' }"><use href="#i-chevron-down"></use></svg>
+            </button>
+            <div class="popover board-menu" data-testid="board-menu" x-show="openMenu === 'board'" x-transition.origin.top.left role="menu" aria-label="Projects">
+              <div class="popover-heading">Projects</div>
+              <div class="board-menu-list">
+                <template x-for="b in boards" :key="b.id">
+                  <button class="board-menu-item" :class="{ 'is-current': board && b.id === board.id }" type="button" role="menuitem" @click="switchBoard(b.id)">
+                    <span class="board-menu-icon" x-text="b.icon || '📋'"></span>
+                    <span class="board-menu-info">
+                      <span class="board-menu-name" x-text="b.name"></span>
+                      <span class="board-menu-meta" x-text="b.itemCount + (b.itemCount === 1 ? ' item' : ' items')"></span>
+                    </span>
+                    <svg class="icon icon-sm board-menu-check" x-show="board && b.id === board.id"><use href="#i-check"></use></svg>
+                  </button>
+                </template>
+              </div>
+              <div class="popover-divider"></div>
+              <button class="popover-action" type="button" role="menuitem" @click="openCreateBoard()">
+                <svg class="icon icon-sm"><use href="#i-plus"></use></svg>
+                <span>New board</span>
+              </button>
+              <button class="popover-action" type="button" role="menuitem" @click="openEditBoard()">
+                <svg class="icon icon-sm"><use href="#i-edit"></use></svg>
+                <span>Board settings</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button class="topbar-btn invite-btn" type="button" @click="openInviteModal()">
+            <svg class="icon icon-sm"><use href="#i-users"></use></svg>
+            <span>Invite <span class="invite-count">/ <span x-text="people.length"></span></span></span>
+          </button>
+          <button class="icon-btn topbar-icon-btn" type="button" @click="shareBoard()" aria-label="Copy board link" title="Copy board link">
+            <svg class="icon"><use href="#i-share"></use></svg>
+          </button>
+          <template x-if="currentUser">
+            <span class="topbar-avatar" :title="currentUser.name + ' · ' + currentUser.role">
+              <template x-if="currentUser.avatarUrl">
+                <img class="avatar avatar-md" :src="currentUser.avatarUrl" :alt="currentUser.name">
+              </template>
+              <template x-if="!currentUser.avatarUrl">
+                <span class="avatar avatar-md avatar-fallback" :style="'background:' + currentUser.color" x-text="currentUser.initials"></span>
+              </template>
+            </span>
+          </template>
+        </div>
+      </header>
+
+      <nav class="tabs-bar" aria-label="Board views">
+        <div class="view-tabs" role="tablist" aria-label="Views">
+          <button class="view-tab" :class="{ 'is-active': view === 'main' }" type="button" role="tab" data-testid="view-tab-main" :aria-selected="view === 'main'" @click="setView('main')">Main Table</button>
+          <button class="view-tab" :class="{ 'is-active': view === 'dashboard' }" type="button" role="tab" data-testid="view-tab-dashboard" :aria-selected="view === 'dashboard'" @click="setView('dashboard')">Dashboard</button>
+          <button class="view-tab" :class="{ 'is-active': view === 'by-status' }" type="button" role="tab" data-testid="view-tab-by-status" :aria-selected="view === 'by-status'" @click="setView('by-status')">Group By Status</button>
+          <button class="view-tab" :class="{ 'is-active': view === 'by-date' }" type="button" role="tab" data-testid="view-tab-by-date" :aria-selected="view === 'by-date'" @click="setView('by-date')">Grouped by Date</button>
+          <button class="view-tab" :class="{ 'is-active': view === 'kanban' }" type="button" role="tab" data-testid="view-tab-kanban" :aria-selected="view === 'kanban'" @click="setView('kanban')">
+            Kanban
+          </button>
+        </div>
+      </nav>
+
+      <div class="toolbar" role="toolbar" aria-label="Board actions">
+        <div class="toolbar-left">
+          <button class="btn btn-primary new-item-btn" type="button" data-testid="new-item-btn" @click="openNewItem()">
+            <svg class="icon icon-sm"><use href="#i-plus"></use></svg>
+            <span>New item</span>
+            <svg class="icon icon-xs new-item-caret" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+          </button>
+
+          <div class="search-box">
+            <svg class="icon icon-sm search-icon" aria-hidden="true"><use href="#i-search"></use></svg>
+            <input class="search-input" type="search" data-testid="search-input" x-model="search" placeholder="Search" aria-label="Search items" autocomplete="off" spellcheck="false">
+            <button class="search-clear" type="button" x-show="search" @click="search = ''" aria-label="Clear search">
+              <svg class="icon icon-xs"><use href="#i-x"></use></svg>
+            </button>
+          </div>
+
+          <div class="toolbar-menu-wrap" @click.outside="closeMenus($event)">
+            <button class="toolbar-btn" type="button" data-testid="person-filter-btn" :class="{ 'is-active': selectedPersonIds.length > 0, 'is-open': openMenu === 'person' }" @click="toggleMenu('person')" :aria-expanded="openMenu === 'person'" aria-haspopup="dialog">
+              <svg class="icon icon-sm"><use href="#i-user"></use></svg>
+              <span>Person</span>
+              <span class="filter-count" x-show="selectedPersonIds.length > 0" x-text="selectedPersonIds.length"></span>
+            </button>
+            <div class="popover filter-popover person-popover" x-show="openMenu === 'person'" x-transition.origin.top.left aria-label="Filter by assignee">
+              <div class="popover-heading">Filter by assignee</div>
+              <div class="popover-list">
+                <template x-for="person in people" :key="person.id">
+                  <button class="popover-check-row" :class="{ 'is-selected': selectedPersonIds.includes(person.id) }" type="button" role="menuitemcheckbox" :aria-checked="selectedPersonIds.includes(person.id)" @click="togglePersonFilter(person.id)">
+                    <span class="checkbox" :class="{ 'is-checked': selectedPersonIds.includes(person.id) }">
+                      <svg class="icon icon-xs" x-show="selectedPersonIds.includes(person.id)"><use href="#i-check"></use></svg>
+                    </span>
+                    <span class="avatar avatar-xs">
+                      <template x-if="person.avatarUrl"><img :src="person.avatarUrl" alt=""></template>
+                      <template x-if="!person.avatarUrl"><span class="avatar-fallback" :style="'background:' + person.color" x-text="person.initials"></span></template>
+                    </span>
+                    <span class="popover-check-label" x-text="person.name"></span>
+                  </button>
+                </template>
+              </div>
+              <div class="popover-footer">
+                <button class="link-btn" type="button" @click="clearFilters()">Clear all</button>
+                <button class="link-btn link-btn-strong" type="button" @click="closeMenus()">Done</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="toolbar-menu-wrap" @click.outside="closeMenus($event)">
+            <button class="toolbar-btn" type="button" data-testid="filter-btn" :class="{ 'is-active': filterStatusIds.length + filterPriorityValues.length + filterGroupIds.length > 0, 'is-open': openMenu === 'filter' }" @click="toggleMenu('filter')" :aria-expanded="openMenu === 'filter'" aria-haspopup="dialog">
+              <svg class="icon icon-sm"><use href="#i-filter"></use></svg>
+              <span>Filter</span>
+              <span class="filter-count" x-show="filterStatusIds.length + filterPriorityValues.length + filterGroupIds.length > 0" x-text="filterStatusIds.length + filterPriorityValues.length + filterGroupIds.length"></span>
+            </button>
+            <div class="popover filter-popover filter-popover-wide" x-show="openMenu === 'filter'" x-transition.origin.top.left aria-label="Filter items">
+              <div class="popover-heading">Status</div>
+              <div class="filter-chip-grid">
+                <template x-for="s in statuses" :key="s.id">
+                  <button class="filter-chip" :class="{ 'is-selected': filterStatusIds.includes(s.id) }" type="button" :aria-pressed="filterStatusIds.includes(s.id)" @click="toggleStatusFilter(s.id)">
+                    <span class="color-dot" :style="'background:' + s.color"></span>
+                    <span x-text="s.name"></span>
+                  </button>
+                </template>
+              </div>
+              <div class="popover-heading">Priority</div>
+              <div class="filter-chip-grid">
+                <template x-for="p in priorities" :key="p.value">
+                  <button class="filter-chip" :class="{ 'is-selected': filterPriorityValues.includes(p.value) }" type="button" :aria-pressed="filterPriorityValues.includes(p.value)" @click="togglePriorityFilter(p.value)">
+                    <span class="color-dot" :style="'background:' + p.color"></span>
+                    <span x-text="p.label"></span>
+                  </button>
+                </template>
+              </div>
+              <div class="popover-heading">Group</div>
+              <div class="filter-chip-grid">
+                <template x-for="g in groups" :key="g.id">
+                  <button class="filter-chip" :class="{ 'is-selected': filterGroupIds.includes(g.id) }" type="button" :aria-pressed="filterGroupIds.includes(g.id)" @click="toggleGroupFilter(g.id)">
+                    <span class="color-dot" :style="'background:' + g.color"></span>
+                    <span x-text="g.name"></span>
+                  </button>
+                </template>
+              </div>
+              <div class="popover-footer">
+                <button class="link-btn" type="button" @click="clearFilters()">Clear all</button>
+                <button class="link-btn link-btn-strong" type="button" @click="closeMenus()">Done</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="toolbar-menu-wrap" @click.outside="closeMenus($event)">
+            <button class="toolbar-btn" type="button" data-testid="sort-btn" :class="{ 'is-active': sortActive, 'is-open': openMenu === 'sort' }" @click="toggleMenu('sort')" :aria-expanded="openMenu === 'sort'" aria-haspopup="dialog">
+              <svg class="icon icon-sm"><use href="#i-sort"></use></svg>
+              <span>Sort</span>
+              <span class="filter-dot" x-show="sortActive" aria-hidden="true"></span>
+            </button>
+            <div class="popover sort-popover" x-show="openMenu === 'sort'" x-transition.origin.top.left aria-label="Sort items">
+              <div class="popover-heading">Sort items by</div>
+              <template x-for="option in sortOptions" :key="option.value">
+                <button class="popover-option-row" :class="{ 'is-selected': sortBy === option.value }" type="button" role="menuitemradio" :aria-checked="sortBy === option.value" @click="setSort(option.value)">
+                  <span class="radio-dot" :class="{ 'is-selected': sortBy === option.value }"></span>
+                  <span x-text="option.label"></span>
+                </button>
+              </template>
+            </div>
+          </div>
+
+          <div class="toolbar-menu-wrap" @click.outside="closeMenus($event)">
+            <button class="icon-btn toolbar-more-btn" type="button" :class="{ 'is-open': openMenu === 'more' }" @click="toggleMenu('more')" :aria-expanded="openMenu === 'more'" aria-haspopup="menu" aria-label="More board actions" title="More actions">
+              <svg class="icon"><use href="#i-more"></use></svg>
+            </button>
+            <div class="popover more-menu" x-show="openMenu === 'more'" x-transition.origin.top.left role="menu" aria-label="More board actions">
+              <button class="popover-action" type="button" role="menuitem" @click="exportCsv()">
+                <svg class="icon icon-sm"><use href="#i-download"></use></svg>
+                <span>Export CSV</span>
+              </button>
+              <button class="popover-action popover-action-danger" type="button" role="menuitem" @click="askReset()">
+                <svg class="icon icon-sm"><use href="#i-refresh"></use></svg>
+                <span>Reset demo data</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <span class="toolbar-result-count" x-show="hasActiveFilters" aria-live="polite">
+            <span x-text="filteredItems.length"></span> of <span x-text="items.length"></span> items
+          </span>
+          <button class="icon-btn toolbar-settings-btn" type="button" data-testid="settings-toggle" :class="{ 'is-active': sidebarOpen }" @click="toggleSidebar()" :aria-pressed="sidebarOpen" aria-label="Toggle widget settings" title="Widget settings">
+            <svg class="icon"><use href="#i-gear"></use></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="workspace" :class="{ 'sidebar-closed': !sidebarOpen }">
+        <main class="board-area" id="board-main">
+          <!-- Kanban view -->
+          <section class="view-panel kanban-view" data-testid="kanban-view" x-show="view === 'kanban'" aria-label="Kanban board">
+            <div class="empty-banner" x-show="items.length === 0">
+              <div class="empty-banner-icon"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
+              <div class="empty-banner-text">
+                <strong>This board is ready for its first item.</strong>
+                <span>Add a task, set its status and start moving work across the lanes.</span>
+              </div>
+              <button class="btn btn-primary btn-sm" type="button" @click="openNewItem()">
+                <svg class="icon icon-xs"><use href="#i-plus"></use></svg>
+                <span>New item</span>
+              </button>
+            </div>
+            <div class="empty-banner empty-banner-filtered" x-show="items.length > 0 && filteredItems.length === 0">
+              <div class="empty-banner-icon"><svg class="icon"><use href="#i-filter"></use></svg></div>
+              <div class="empty-banner-text">
+                <strong>No items match the current search and filters.</strong>
+                <span>Try a different keyword or clear the filters to see everything again.</span>
+              </div>
+              <button class="btn btn-secondary btn-sm" type="button" @click="clearFilters()">Clear filters</button>
+            </div>
+
+            <div class="kanban-board">
+              <template x-for="row in laneRows" :key="row.key">
+                <section class="group-row" data-testid="group-row" :data-row-key="row.key" :class="{ 'is-collapsed': collapsedRows.includes(row.key) }">
+                  <header class="group-header" x-show="row.kind !== 'none'" :style="{ '--group-color': row.color }">
+                    <button class="group-collapse-btn" type="button" @click="toggleRow(row.key)" :aria-expanded="!collapsedRows.includes(row.key)" :aria-label="(collapsedRows.includes(row.key) ? 'Expand ' : 'Collapse ') + row.label">
+                      <svg class="icon icon-sm group-chevron" :class="{ 'is-collapsed': collapsedRows.includes(row.key) }"><use href="#i-chevron-down"></use></svg>
+                    </button>
+                    <button class="group-title-btn" type="button" @click="toggleRow(row.key)">
+                      <span class="group-title" :style="'color:' + row.color" x-text="row.label"></span>
+                      <span class="group-count" x-text="row.count"></span>
+                    </button>
+                    <div class="group-summary" aria-hidden="true">
+                      <template x-for="lane in row.lanes" :key="lane.key">
+                        <span class="summary-seg" :class="{ 'is-zero': lane.count === 0 }" :style="{ width: lane.pct + '%', background: lane.column.color }"></span>
+                      </template>
+                    </div>
+                  </header>
+
+                  <div class="lanes-grid" x-show="row.kind === 'none' || !collapsedRows.includes(row.key)" :style="{ '--lane-count': laneColumns.length }">
+                    <template x-for="lane in row.lanes" :key="lane.key">
+                      <div class="lane-column" data-testid="lane" :data-lane-key="lane.dropKey" :class="{ 'is-drag-over': dragOverKey === lane.dropKey }" @dragover.prevent="onDragOverLane($event, row, lane)" @dragleave="onDragLeaveLane($event, row, lane)" @drop.prevent="onDropLane($event, row, lane)">
+                        <header class="lane-header" :style="'background:' + lane.column.color">
+                          <span class="lane-title" x-text="lane.column.label"></span>
+                          <span class="lane-count" x-text="lane.count"></span>
+                        </header>
+                        <div class="lane-body">
+                          <template x-for="item in lane.items" :key="item.id">
+                            <article class="item-card" data-testid="item-card" :data-item-id="item.id" :class="{ 'is-dragging': dragItemId === item.id }" draggable="true" @dragstart.stop="onDragStart($event, item)" @dragend="onDragEnd()" @click="openEditItem(item)">
+                              <h3 class="item-title"><button class="item-title-btn" type="button" @click.stop="openEditItem(item)" x-text="item.title"></button></h3>
+                              <div class="chips" x-show="item.quantity">
+                                <span class="chip chip-qty" x-show="item.quantity">
+                                  <svg class="icon icon-xs chip-icon"><use href="#i-package"></use></svg>
+                                  <span x-text="item.quantity"></span>
+                                </span>
+                              </div>
+                              <div class="chips" x-show="item.dueDate || statusName(item.statusId) || showPriorityOnCards">
+                                <span class="chip chip-date" :class="{ 'is-overdue': isOverdue(item) }" x-show="item.dueDate">
+                                  <svg class="icon icon-xs chip-icon"><use href="#i-calendar"></use></svg>
+                                  <span x-text="formatDate(item.dueDate)"></span>
+                                </span>
+                                <span class="chip status-chip" :style="{ '--chip-color': statusColor(item.statusId) }" x-show="statusName(item.statusId)">
+                                  <span class="status-chip-bar" aria-hidden="true"></span>
+                                  <span x-text="statusName(item.statusId)"></span>
+                                </span>
+                                <span class="chip priority-chip" :style="{ '--chip-color': priorityColor(item.priority) }" x-show="showPriorityOnCards">
+                                  <svg class="icon icon-xs chip-icon"><use href="#i-flag"></use></svg>
+                                  <span x-text="item.priority"></span>
+                                </span>
+                              </div>
+                              <div class="chips chips-people" x-show="item.assignees.length > 0">
+                                <template x-for="person in item.assignees.slice(0, 2)" :key="person.id">
+                                  <span class="chip person-chip">
+                                    <span class="person-chip-icon" aria-hidden="true">
+                                      <template x-if="person.avatarUrl"><img :src="person.avatarUrl" alt=""></template>
+                                      <template x-if="!person.avatarUrl"><span class="mini-avatar-fallback" :style="'background:' + person.color" x-text="person.initials"></span></template>
+                                    </span>
+                                    <span class="person-name" x-text="person.name"></span>
+                                  </span>
+                                </template>
+                                <span class="person-more" x-show="item.assignees.length > 2" x-text="'+' + (item.assignees.length - 2)"></span>
+                              </div>
+                              <footer class="card-footer">
+                                <span class="card-owner">
+                                  <template x-if="item.assignees[0] || currentUser">
+                                    <span class="avatar avatar-sm">
+                                      <template x-if="(item.assignees[0] || currentUser).avatarUrl">
+                                        <img :src="(item.assignees[0] || currentUser).avatarUrl" :alt="(item.assignees[0] || currentUser).name">
+                                      </template>
+                                      <template x-if="!(item.assignees[0] || currentUser).avatarUrl">
+                                        <span class="avatar-fallback" :style="'background:' + (item.assignees[0] || currentUser).color" x-text="(item.assignees[0] || currentUser).initials"></span>
+                                      </template>
+                                    </span>
+                                  </template>
+                                </span>
+                                <span class="card-actions">
+                                  <button class="card-action" type="button" @click.stop="openEditItem(item)" aria-label="Open item comments and details" title="Comments & details">
+                                    <svg class="icon icon-sm"><use href="#i-comment"></use></svg>
+                                  </button>
+                                  <button class="card-action" type="button" @click.stop="openEditItem(item)" aria-label="Open item activity and details" title="Activity & details">
+                                    <svg class="icon icon-sm"><use href="#i-activity"></use></svg>
+                                  </button>
+                                </span>
+                              </footer>
+                            </article>
+                          </template>
+                          <button class="lane-add-btn" type="button" @click="addItemToLane(row, lane)" :aria-label="'Add item to ' + lane.column.label">
+                            <svg class="icon icon-sm"><use href="#i-plus"></use></svg>
+                            <span>Add item</span>
+                          </button>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </section>
+              </template>
+            </div>
+          </section>
+
+          <!-- Table views: Main Table / Group By Status / Grouped by Date -->
+          <section class="view-panel table-view" data-testid="table-view" x-show="view === 'main' || view === 'by-status' || view === 'by-date'" aria-label="Table view">
+            <div class="table-card">
+              <div class="table-scroll" x-show="filteredItems.length > 0">
+                <table class="items-table">
+                  <thead>
+                    <tr>
+                      <th class="th-item">Item</th>
+                      <th>Quantity</th>
+                      <th>Due date</th>
+                      <th>Status</th>
+                      <th>Priority</th>
+                      <th>Assignees</th>
+                      <th>Group</th>
+                    </tr>
+                  </thead>
+                  <template x-for="group in tableGroups" :key="group.key">
+                    <tbody class="table-group">
+                      <template x-if="showTableGroupHeaders">
+                        <tr class="table-group-row">
+                          <td colspan="7">
+                            <span class="table-group-swatch" :style="'background:' + group.color"></span>
+                            <span class="table-group-title" x-text="group.label"></span>
+                            <span class="table-group-count" x-text="group.count"></span>
+                          </td>
+                        </tr>
+                      </template>
+                      <template x-for="item in group.items" :key="item.id">
+                        <tr class="table-row" data-testid="table-row" :data-item-id="item.id" tabindex="0" @click="openEditItem(item)" @keydown.enter="openEditItem(item)">
+                          <td class="td-item">
+                            <span class="table-item-dot" :style="'background:' + statusColor(item.statusId)"></span>
+                            <span class="table-item-title" x-text="item.title"></span>
+                          </td>
+                          <td><span class="table-muted" x-text="item.quantity || '—'"></span></td>
+                          <td><span class="table-date" :class="{ 'is-overdue': isOverdue(item) }" x-text="item.dueDate ? formatDate(item.dueDate) : '—'"></span></td>
+                          <td>
+                            <span class="chip status-chip status-chip-sm" :style="'--chip-color:' + statusColor(item.statusId)">
+                              <span class="status-chip-bar" aria-hidden="true"></span>
+                              <span x-text="statusName(item.statusId)"></span>
+                            </span>
+                          </td>
+                          <td>
+                            <span class="chip priority-chip priority-chip-sm" :style="'--chip-color:' + priorityColor(item.priority)">
+                              <svg class="icon icon-xs chip-icon"><use href="#i-flag"></use></svg>
+                              <span x-text="item.priority"></span>
+                            </span>
+                          </td>
+                          <td>
+                            <div class="table-people" x-show="item.assignees.length > 0">
+                              <template x-for="person in item.assignees.slice(0, 3)" :key="person.id">
+                                <span class="avatar avatar-xs table-avatar" :title="person.name">
+                                  <template x-if="person.avatarUrl"><img :src="person.avatarUrl" :alt="person.name"></template>
+                                  <template x-if="!person.avatarUrl"><span class="avatar-fallback" :style="'background:' + person.color" x-text="person.initials"></span></template>
+                                </span>
+                              </template>
+                              <span class="table-more" x-show="item.assignees.length > 3" x-text="'+' + (item.assignees.length - 3)"></span>
+                            </div>
+                            <span class="table-muted" x-show="item.assignees.length === 0">Unassigned</span>
+                          </td>
+                          <td>
+                            <span class="table-group-pill">
+                              <span class="color-dot" :style="'background:' + groupColor(item.groupId)"></span>
+                              <span x-text="groupName(item.groupId)"></span>
+                            </span>
+                          </td>
+                        </tr>
+                      </template>
+                    </tbody>
+                  </template>
+                </table>
+              </div>
+              <div class="empty-state" x-show="filteredItems.length === 0">
+                <div class="empty-illustration">
+                  <svg class="icon"><use href="#i-grid"></use></svg>
+                </div>
+                <h3 class="empty-title" x-text="items.length === 0 ? 'No items on this board yet' : 'No items match your filters'"></h3>
+                <p class="empty-text" x-text="items.length === 0 ? 'Create your first item and it will show up in every view.' : 'Adjust the search or clear the filters to see the whole board again.'"></p>
+                <button class="btn btn-primary" type="button" x-show="items.length === 0" @click="openNewItem()">
+                  <svg class="icon icon-sm"><use href="#i-plus"></use></svg>
+                  <span>New item</span>
+                </button>
+                <button class="btn btn-secondary" type="button" x-show="items.length > 0" @click="clearFilters()">Clear filters</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Dashboard -->
+          <section class="view-panel dashboard-view" data-testid="dashboard-view" x-show="view === 'dashboard'" aria-label="Dashboard">
+            <div class="dashboard-head">
+              <div>
+                <span class="dashboard-eyebrow">Board overview</span>
+                <h2 class="dashboard-title" x-text="board ? board.name : 'Dashboard'"></h2>
+                <p class="dashboard-subtitle">
+                  <span x-text="dashboard.total + (dashboard.total === 1 ? ' item' : ' items')"></span>
+                  <span x-show="hasActiveFilters"> matching the current search and filters</span>
+                  <span x-show="!hasActiveFilters"> across <span x-text="groups.length"></span> groups and <span x-text="statuses.length"></span> statuses</span>
+                </p>
+              </div>
+              <div class="dashboard-head-actions">
+                <button class="btn btn-secondary" type="button" @click="exportCsv()">
+                  <svg class="icon icon-sm"><use href="#i-download"></use></svg>
+                  <span>Export CSV</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="empty-state dashboard-empty" x-show="dashboard.total === 0">
+              <div class="empty-illustration">
+                <svg class="icon"><use href="#i-sparkles"></use></svg>
+              </div>
+              <h3 class="empty-title" x-text="items.length === 0 ? 'Nothing to summarize yet' : 'No items match your filters'"></h3>
+              <p class="empty-text" x-text="items.length === 0 ? 'Add a few items to the board and the dashboard will fill up with insights.' : 'Clear the search and filters to get the full picture of this board.'"></p>
+              <button class="btn btn-primary" type="button" x-show="items.length === 0" @click="openNewItem()">
+                <svg class="icon icon-sm"><use href="#i-plus"></use></svg>
+                <span>New item</span>
+              </button>
+              <button class="btn btn-secondary" type="button" x-show="items.length > 0" @click="clearFilters()">Clear filters</button>
+            </div>
+
+            <div class="dashboard-body" x-show="dashboard.total > 0">
+              <div class="kpi-grid">
+                <article class="kpi-card">
+                  <div class="kpi-icon kpi-icon-blue"><svg class="icon"><use href="#i-layers"></use></svg></div>
+                  <div class="kpi-copy">
+                    <span class="kpi-label">Total items</span>
+                    <span class="kpi-value" x-text="dashboard.total"></span>
+                    <span class="kpi-hint"><span x-text="dashboard.open"></span> open · <span x-text="dashboard.completed"></span> completed</span>
+                  </div>
+                </article>
+                <article class="kpi-card">
+                  <div class="kpi-icon kpi-icon-green"><svg class="icon"><use href="#i-check"></use></svg></div>
+                  <div class="kpi-copy">
+                    <span class="kpi-label">Completed</span>
+                    <span class="kpi-value" x-text="dashboard.completionRate + '%'"></span>
+                    <span class="kpi-hint"><span x-text="dashboard.completed"></span> of <span x-text="dashboard.total"></span> items delivered</span>
+                    <span class="kpi-progress" aria-hidden="true"><span class="kpi-progress-fill" :style="'width:' + dashboard.completionRate + '%'"></span></span>
+                  </div>
+                </article>
+                <article class="kpi-card">
+                  <div class="kpi-icon kpi-icon-coral"><svg class="icon"><use href="#i-flag"></use></svg></div>
+                  <div class="kpi-copy">
+                    <span class="kpi-label">High priority</span>
+                    <span class="kpi-value" x-text="dashboard.highPriority"></span>
+                    <span class="kpi-hint">Items that need extra attention</span>
+                  </div>
+                </article>
+                <article class="kpi-card">
+                  <div class="kpi-icon kpi-icon-purple"><svg class="icon"><use href="#i-users"></use></svg></div>
+                  <div class="kpi-copy">
+                    <span class="kpi-label">Team</span>
+                    <span class="kpi-value" x-text="dashboard.teamCount"></span>
+                    <span class="kpi-hint">People available on this workspace</span>
+                  </div>
+                </article>
+              </div>
+
+              <div class="dash-grid">
+                <section class="dash-card dash-status-card">
+                  <header class="dash-card-head">
+                    <div>
+                      <h3 class="dash-card-title">Items by status</h3>
+                      <p class="dash-card-subtitle">Where work stands across the board</p>
+                    </div>
+                    <span class="dash-total-pill"><span x-text="dashboard.total"></span> total</span>
+                  </header>
+                  <div class="status-bars">
+                    <template x-for="s in dashboard.statusBreakdown" :key="s.id">
+                      <div class="status-bar-row">
+                        <div class="status-bar-top">
+                          <span class="status-bar-label"><span class="color-dot" :style="'background:' + s.color"></span><span x-text="s.name"></span></span>
+                          <span class="status-bar-count"><span x-text="s.count"></span><span class="status-bar-pct" x-text="s.pct + '%'"></span></span>
+                        </div>
+                        <div class="status-bar-track">
+                          <span class="status-bar-fill" :style="'width:' + s.pct + '%; background:' + s.color"></span>
+                        </div>
+                      </div>
+                    </template>
+                  </div>
+                </section>
+
+                <section class="dash-card dash-workload-card">
+                  <header class="dash-card-head">
+                    <div>
+                      <h3 class="dash-card-title">Team workload</h3>
+                      <p class="dash-card-subtitle">Assigned items per teammate</p>
+                    </div>
+                  </header>
+                  <div class="workload-list" x-show="dashboard.workload.length > 0">
+                    <template x-for="entry in dashboard.workload" :key="entry.person.id">
+                      <div class="workload-row">
+                        <span class="avatar avatar-sm workload-avatar">
+                          <template x-if="entry.person.avatarUrl"><img :src="entry.person.avatarUrl" :alt="entry.person.name"></template>
+                          <template x-if="!entry.person.avatarUrl"><span class="avatar-fallback" :style="'background:' + entry.person.color" x-text="entry.person.initials"></span></template>
+                        </span>
+                        <span class="workload-copy">
+                          <span class="workload-name" x-text="entry.person.name"></span>
+                          <span class="workload-track"><span class="workload-fill" :style="'width:' + entry.pct + '%'"></span></span>
+                        </span>
+                        <span class="workload-count" x-text="entry.count"></span>
+                      </div>
+                    </template>
+                  </div>
+                  <p class="dash-empty-note" x-show="dashboard.workload.length === 0">No items have assignees yet. Open an item to assign a teammate.</p>
+                </section>
+
+                <section class="dash-card dash-upcoming-card">
+                  <header class="dash-card-head">
+                    <div>
+                      <h3 class="dash-card-title">Upcoming due dates</h3>
+                      <p class="dash-card-subtitle">The next deliveries on the calendar</p>
+                    </div>
+                  </header>
+                  <div class="upcoming-list" x-show="dashboard.upcoming.length > 0">
+                    <template x-for="item in dashboard.upcoming" :key="item.id">
+                      <button class="upcoming-row" type="button" @click="openEditItem(item)">
+                        <span class="upcoming-date">
+                          <span class="upcoming-date-day" x-text="formatDate(item.dueDate)"></span>
+                          <span class="upcoming-date-dot" :style="'background:' + statusColor(item.statusId)"></span>
+                        </span>
+                        <span class="upcoming-copy">
+                          <span class="upcoming-title" x-text="item.title"></span>
+                          <span class="upcoming-meta">
+                            <span x-text="statusName(item.statusId)"></span>
+                            <template x-if="item.assignees.length > 0">
+                              <span x-text="'· ' + item.assignees[0].name + (item.assignees.length > 1 ? ' +' + (item.assignees.length - 1) : '')"></span>
+                            </template>
+                          </span>
+                        </span>
+                        <svg class="icon icon-sm upcoming-arrow"><use href="#i-arrow-right"></use></svg>
+                      </button>
+                    </template>
+                  </div>
+                  <p class="dash-empty-note" x-show="dashboard.upcoming.length === 0">No due dates scheduled yet. Add a date to an item to see it here.</p>
+                </section>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <div class="sidebar-backdrop" x-show="sidebarOpen" x-transition.opacity @click="closeSidebar()" aria-hidden="true"></div>
+
+        <aside class="widget-sidebar" :class="{ 'is-open': sidebarOpen }" x-show="sidebarOpen" aria-label="Widget settings">
+          <header class="sidebar-header">
+            <div class="sidebar-heading">
+              <svg class="icon icon-sm sidebar-heading-icon"><use href="#i-gear"></use></svg>
+              <h2 class="sidebar-title">Widget settings</h2>
+            </div>
+            <button class="icon-btn sidebar-close" type="button" @click="closeSidebar()" aria-label="Close widget settings" title="Close widget settings">
+              <svg class="icon"><use href="#i-x"></use></svg>
+            </button>
+          </header>
+          <div class="sidebar-scroll">
+            <section class="settings-card">
+              <div class="settings-card-head">
+                <span class="settings-card-title">Kanban</span>
+                <svg class="icon icon-sm settings-card-chevron"><use href="#i-chevron-down"></use></svg>
+              </div>
+              <div class="settings-section">
+                <div class="settings-label-row">
+                  <label class="settings-label" id="kanban-column-label">Kanban Column</label>
+                  <span class="info-tip" data-tip="Pick the field whose values become the board's lanes." tabindex="0" role="img" aria-label="Pick the field whose values become the board's lanes.">
+                    <svg class="icon icon-xs"><use href="#i-info"></use></svg>
+                  </span>
+                </div>
+                <div class="select-wrap" @click.outside="closeMenus($event)">
+                  <button class="select-btn" type="button" data-testid="kanban-column-btn" @click="toggleMenu('kanban-column')" :aria-expanded="openMenu === 'kanban-column'" aria-haspopup="listbox" aria-labelledby="kanban-column-label">
+                    <span class="select-swatch" :style="'background:' + (board && board.kanbanColumn === 'priority' ? '#fdab3d' : '#00c875')"></span>
+                    <span class="select-value" x-text="kanbanColumnLabel"></span>
+                    <svg class="icon icon-sm select-caret" :class="{ 'is-open': openMenu === 'kanban-column' }"><use href="#i-chevron-down"></use></svg>
+                  </button>
+                  <div class="select-menu" data-testid="kanban-column-menu" x-show="openMenu === 'kanban-column'" x-transition.origin.top role="listbox" aria-labelledby="kanban-column-label">
+                    <template x-for="option in kanbanColumnOptions" :key="option.value">
+                      <button class="select-option" :class="{ 'is-selected': board && board.kanbanColumn === option.value }" type="button" role="option" :aria-selected="board && board.kanbanColumn === option.value" @click="setKanbanColumn(option.value)">
+                        <span class="select-swatch" :style="'background:' + option.color"></span>
+                        <span class="select-option-label" x-text="option.label"></span>
+                        <svg class="icon icon-sm select-check" x-show="board && board.kanbanColumn === option.value"><use href="#i-check"></use></svg>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-divider"></div>
+
+              <div class="settings-section">
+                <div class="settings-label-row">
+                  <label class="checkbox-row" :class="{ 'is-checked': board && board.divideEnabled }">
+                    <input class="checkbox-input" type="checkbox" data-testid="divide-checkbox" :checked="board && board.divideEnabled" @change="toggleDivideBy()">
+                    <span class="checkbox" :class="{ 'is-checked': board && board.divideEnabled }">
+                      <svg class="icon icon-xs" x-show="board && board.divideEnabled"><use href="#i-check"></use></svg>
+                    </span>
+                    <span class="checkbox-label">Divide by</span>
+                  </label>
+                  <span class="info-tip" data-tip="Split the board into swimlanes by group, status or priority." tabindex="0" role="img" aria-label="Split the board into swimlanes by group, status or priority.">
+                    <svg class="icon icon-xs"><use href="#i-info"></use></svg>
+                  </span>
+                </div>
+                <div class="select-wrap" @click.outside="closeMenus($event)" x-show="board && board.divideEnabled">
+                  <button class="select-btn" type="button" data-testid="divide-by-btn" @click="toggleMenu('divide-by')" :aria-expanded="openMenu === 'divide-by'" aria-haspopup="listbox" aria-label="Divide by">
+                    <span class="select-swatch select-swatch-group" :style="'background:' + (board && board.divideBy === 'status' ? '#00c875' : (board && board.divideBy === 'priority' ? '#fdab3d' : '#ffcb00'))"></span>
+                    <span class="select-value" x-text="divideLabel"></span>
+                    <svg class="icon icon-sm select-caret" :class="{ 'is-open': openMenu === 'divide-by' }"><use href="#i-chevron-down"></use></svg>
+                  </button>
+                  <div class="select-menu" data-testid="divide-by-menu" x-show="openMenu === 'divide-by'" x-transition.origin.top role="listbox" aria-label="Divide by options">
+                    <template x-for="option in divideOptions" :key="option.value">
+                      <button class="select-option" :class="{ 'is-selected': board && board.divideBy === option.value, 'is-disabled': option.disabled }" type="button" role="option" :aria-selected="board && board.divideBy === option.value" :disabled="option.disabled" @click="setDivideBy(option.value)">
+                        <span class="select-swatch" :style="'background:' + option.color"></span>
+                        <span class="select-option-label" x-text="option.label"></span>
+                        <svg class="icon icon-sm select-check" x-show="board && board.divideBy === option.value"><use href="#i-check"></use></svg>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-divider"></div>
+              <p class="settings-note">Drag a card onto another lane to move it. Change <strong>Kanban Column</strong> or <strong>Divide by</strong> to reshape this view.</p>
+            </section>
+
+            <section class="settings-tip-card">
+              <div class="settings-tip-icon"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
+              <div>
+                <h3 class="settings-tip-title">Quick tip</h3>
+                <p class="settings-tip-text">Click any card to edit its details. Use the <strong>Add item</strong> button at the bottom of a lane to drop a task exactly where it belongs.</p>
+              </div>
+            </section>
+
+            <button class="sidebar-reset-link" type="button" @click="askReset()">
+              <svg class="icon icon-sm"><use href="#i-refresh"></use></svg>
+              <span>Reset demo data</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Item create / edit modal -->
+    <div class="modal-backdrop" data-testid="item-modal-backdrop" x-show="itemModal.open" x-transition.opacity @click.self="closeItemModal()">
+      <div class="modal-card item-modal" data-testid="item-modal" role="dialog" aria-modal="true" aria-labelledby="item-modal-title">
+        <header class="modal-header">
+          <div>
+            <span class="modal-eyebrow" x-text="itemModal.mode === 'create' ? 'New item' : 'Item details'"></span>
+            <h2 class="modal-title" id="item-modal-title" x-text="itemModal.mode === 'create' ? 'Add a task to your board' : 'Edit item'"></h2>
+          </div>
+          <button class="icon-btn modal-close" type="button" @click="closeItemModal()" aria-label="Close item dialog" title="Close">
+            <svg class="icon"><use href="#i-x"></use></svg>
+          </button>
+        </header>
+        <form @submit.prevent="saveItem()" novalidate>
+          <div class="modal-body">
+            <div class="form-field">
+              <label class="form-label" for="item-title">Item name <span class="required" aria-hidden="true">*</span></label>
+              <input class="form-input form-input-lg" id="item-title" name="title" type="text" x-model="itemModal.title" placeholder="e.g. Cinnamon-Maple Morning Buns" maxlength="140" autocomplete="off" autofocus>
+            </div>
+
+            <div class="form-row form-row-3">
+              <div class="form-field">
+                <label class="form-label" for="item-group">Group</label>
+                <select class="form-select" id="item-group" name="groupId" x-model.number="itemModal.groupId">
+                  <template x-for="group in groups" :key="group.id"><option :value="group.id" x-text="group.name"></option></template>
+                </select>
+              </div>
+              <div class="form-field">
+                <label class="form-label" for="item-status">Status</label>
+                <select class="form-select" id="item-status" name="statusId" x-model.number="itemModal.statusId">
+                  <template x-for="s in statuses" :key="s.id"><option :value="s.id" x-text="s.name"></option></template>
+                </select>
+              </div>
+              <div class="form-field">
+                <label class="form-label" for="item-priority">Priority</label>
+                <select class="form-select" id="item-priority" name="priority" x-model="itemModal.priority">
+                  <template x-for="p in priorities" :key="p.value"><option :value="p.value" x-text="p.label"></option></template>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row form-row-2">
+              <div class="form-field">
+                <label class="form-label" for="item-quantity">Quantity</label>
+                <input class="form-input" id="item-quantity" name="quantity" type="text" x-model="itemModal.quantity" placeholder="e.g. 2 dozen" maxlength="60" autocomplete="off">
+                <span class="field-hint">Free text — e.g. “2 dozen”, “6 trays”, “1 brief”.</span>
+              </div>
+              <div class="form-field">
+                <label class="form-label" for="item-due-date">Due date</label>
+                <input class="form-input" id="item-due-date" name="dueDate" type="date" x-model="itemModal.dueDate">
+                <span class="field-hint">Leave empty if there is no deadline yet.</span>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <span class="form-label" id="item-assignees-label">Assigned to</span>
+              <div class="assignee-picker" role="group" aria-labelledby="item-assignees-label">
+                <template x-for="person in people" :key="person.id">
+                  <button class="assignee-option" :class="{ 'is-selected': itemModal.assigneeIds.includes(person.id) }" type="button" :aria-pressed="itemModal.assigneeIds.includes(person.id)" @click="toggleModalAssignee(person.id)">
+                    <span class="avatar avatar-xs">
+                      <template x-if="person.avatarUrl"><img :src="person.avatarUrl" alt=""></template>
+                      <template x-if="!person.avatarUrl"><span class="avatar-fallback" :style="'background:' + person.color" x-text="person.initials"></span></template>
+                    </span>
+                    <span class="assignee-option-name" x-text="person.name"></span>
+                    <span class="assignee-option-check">
+                      <svg class="icon icon-xs" x-show="itemModal.assigneeIds.includes(person.id)"><use href="#i-check"></use></svg>
+                    </span>
+                  </button>
+                </template>
+              </div>
+            </div>
+
+            <div class="form-field">
+              <label class="form-label" for="item-description">Notes</label>
+              <textarea class="form-textarea" id="item-description" name="description" rows="3" x-model="itemModal.description" placeholder="Add prep notes, delivery details or anything the team should know…" maxlength="2000"></textarea>
+            </div>
+
+            <div class="modal-error" x-show="itemModal.error" role="alert">
+              <svg class="icon icon-sm"><use href="#i-alert"></use></svg>
+              <span x-text="itemModal.error"></span>
+            </div>
+          </div>
+          <footer class="modal-footer">
+            <div class="modal-footer-left">
+              <button class="btn btn-danger-ghost" type="button" x-show="itemModal.mode === 'edit'" @click="requestDeleteItem()">
+                <svg class="icon icon-sm"><use href="#i-trash"></use></svg>
+                <span>Delete item</span>
+              </button>
+            </div>
+            <div class="modal-footer-right">
+              <button class="btn btn-secondary" type="button" @click="closeItemModal()">Cancel</button>
+              <button class="btn btn-primary" type="submit" data-testid="item-save-btn" :disabled="itemModal.saving">
+                <span x-show="!itemModal.saving" x-text="itemModal.mode === 'create' ? 'Add item' : 'Save changes'"></span>
+                <span x-show="itemModal.saving">Saving…</span>
+              </button>
+            </div>
+          </footer>
+        </form>
+      </div>
+    </div>
+
+    <!-- Board create / edit modal -->
+    <div class="modal-backdrop" data-testid="board-modal-backdrop" x-show="boardModal.open" x-transition.opacity @click.self="closeBoardModal()">
+      <div class="modal-card modal-sm board-modal" data-testid="board-modal" role="dialog" aria-modal="true" aria-labelledby="board-modal-title">
+        <header class="modal-header">
+          <div>
+            <span class="modal-eyebrow">Workspace</span>
+            <h2 class="modal-title" id="board-modal-title" x-text="boardModal.mode === 'create' ? 'Create a new board' : 'Board settings'"></h2>
+          </div>
+          <button class="icon-btn modal-close" type="button" @click="closeBoardModal()" aria-label="Close board dialog" title="Close">
+            <svg class="icon"><use href="#i-x"></use></svg>
+          </button>
+        </header>
+        <form @submit.prevent="saveBoardModal()" novalidate>
+          <div class="modal-body">
+            <div class="form-field">
+              <label class="form-label" for="board-name">Board name <span class="required" aria-hidden="true">*</span></label>
+              <input class="form-input form-input-lg" id="board-name" name="name" type="text" x-model="boardModal.name" placeholder="e.g. Spring Product Launch" maxlength="80" autocomplete="off">
+            </div>
+            <div class="form-field">
+              <span class="form-label" id="board-icon-label">Board icon</span>
+              <div class="emoji-picker" role="group" aria-labelledby="board-icon-label">
+                <template x-for="icon in boardIcons" :key="icon">
+                  <button class="emoji-option" :class="{ 'is-selected': boardModal.icon === icon }" type="button" :aria-pressed="boardModal.icon === icon" :aria-label="'Use ' + icon + ' as the board icon'" @click="boardModal.icon = icon" x-text="icon"></button>
+                </template>
+              </div>
+            </div>
+            <p class="field-hint" x-show="boardModal.mode === 'create'">New boards start with two groups and five workflow statuses, so you can add items right away.</p>
+            <div class="modal-error" x-show="boardModal.error" role="alert">
+              <svg class="icon icon-sm"><use href="#i-alert"></use></svg>
+              <span x-text="boardModal.error"></span>
+            </div>
+          </div>
+          <footer class="modal-footer">
+            <div class="modal-footer-left">
+              <button class="btn btn-danger-ghost" type="button" x-show="boardModal.mode === 'edit' && boards.length > 1" @click="requestDeleteBoard()">
+                <svg class="icon icon-sm"><use href="#i-trash"></use></svg>
+                <span>Delete board</span>
+              </button>
+            </div>
+            <div class="modal-footer-right">
+              <button class="btn btn-secondary" type="button" @click="closeBoardModal()">Cancel</button>
+              <button class="btn btn-primary" type="submit" data-testid="board-save-btn" :disabled="boardModal.saving">
+                <span x-show="!boardModal.saving" x-text="boardModal.mode === 'create' ? 'Create board' : 'Save changes'"></span>
+                <span x-show="boardModal.saving">Saving…</span>
+              </button>
+            </div>
+          </footer>
+        </form>
+      </div>
+    </div>
+
+    <!-- Invite modal -->
+    <div class="modal-backdrop" data-testid="invite-modal-backdrop" x-show="inviteModal.open" x-transition.opacity @click.self="closeInviteModal()">
+      <div class="modal-card modal-sm invite-modal" data-testid="invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title">
+        <header class="modal-header">
+          <div>
+            <span class="modal-eyebrow">Team</span>
+            <h2 class="modal-title" id="invite-modal-title">Invite a teammate</h2>
+          </div>
+          <button class="icon-btn modal-close" type="button" @click="closeInviteModal()" aria-label="Close invite dialog" title="Close">
+            <svg class="icon"><use href="#i-x"></use></svg>
+          </button>
+        </header>
+        <form @submit.prevent="submitInvite()" novalidate>
+          <div class="modal-body">
+            <div class="invite-team">
+              <div class="invite-team-heading">
+                <span>People in this workspace</span>
+                <span class="count-pill" x-text="people.length"></span>
+              </div>
+              <div class="invite-team-list">
+                <template x-for="person in people" :key="person.id">
+                  <div class="invite-person">
+                    <span class="avatar avatar-sm">
+                      <template x-if="person.avatarUrl"><img :src="person.avatarUrl" :alt="person.name"></template>
+                      <template x-if="!person.avatarUrl"><span class="avatar-fallback" :style="'background:' + person.color" x-text="person.initials"></span></template>
+                    </span>
+                    <span class="invite-person-copy">
+                      <span class="invite-person-name" x-text="person.name"></span>
+                      <span class="invite-person-role" x-text="person.role"></span>
+                    </span>
+                    <span class="invite-person-you" x-show="currentUser && person.id === currentUser.id">You</span>
+                  </div>
+                </template>
+              </div>
+            </div>
+            <div class="form-row form-row-2">
+              <div class="form-field">
+                <label class="form-label" for="invite-name">Full name <span class="required" aria-hidden="true">*</span></label>
+                <input class="form-input" id="invite-name" name="name" type="text" x-model="inviteModal.name" placeholder="e.g. Jamie Rivera" maxlength="80" autocomplete="off">
+              </div>
+              <div class="form-field">
+                <label class="form-label" for="invite-role">Role</label>
+                <input class="form-input" id="invite-role" name="role" type="text" x-model="inviteModal.role" placeholder="e.g. Pastry chef" maxlength="60" autocomplete="off">
+              </div>
+            </div>
+            <p class="field-hint">Invited teammates appear in every board's assignee picker right away.</p>
+            <div class="modal-error" x-show="inviteModal.error" role="alert">
+              <svg class="icon icon-sm"><use href="#i-alert"></use></svg>
+              <span x-text="inviteModal.error"></span>
+            </div>
+          </div>
+          <footer class="modal-footer">
+            <div class="modal-footer-left"></div>
+            <div class="modal-footer-right">
+              <button class="btn btn-secondary" type="button" @click="closeInviteModal()">Cancel</button>
+              <button class="btn btn-primary" type="submit" data-testid="invite-submit-btn" :disabled="inviteModal.saving">
+                <span x-show="!inviteModal.saving">Invite teammate</span>
+                <span x-show="inviteModal.saving">Inviting…</span>
+              </button>
+            </div>
+          </footer>
+        </form>
+      </div>
+    </div>
+
+    <!-- Confirm dialog -->
+    <div class="modal-backdrop confirm-backdrop" x-show="confirmDialog.open" x-transition.opacity @click.self="closeConfirm()">
+      <div class="modal-card modal-sm confirm-dialog" data-testid="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+        <header class="modal-header">
+          <div class="confirm-heading">
+            <span class="confirm-icon" :class="{ 'is-danger': confirmDialog.tone === 'danger' }">
+              <svg class="icon"><use href="#i-alert"></use></svg>
+            </span>
+            <h2 class="modal-title" id="confirm-title" x-text="confirmDialog.title"></h2>
+          </div>
+          <button class="icon-btn modal-close" type="button" @click="closeConfirm()" aria-label="Close confirmation dialog" title="Close">
+            <svg class="icon"><use href="#i-x"></use></svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          <p class="confirm-message" id="confirm-message" x-text="confirmDialog.message"></p>
+        </div>
+        <footer class="modal-footer">
+          <div class="modal-footer-left"></div>
+          <div class="modal-footer-right">
+            <button class="btn btn-secondary" type="button" @click="closeConfirm()">Cancel</button>
+            <button class="btn" type="button" data-testid="confirm-action-btn" :class="confirmDialog.tone === 'danger' ? 'btn-danger' : 'btn-primary'" @click="runConfirmedAction()" x-text="confirmDialog.confirmLabel"></button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div class="toast-stack" aria-live="polite" aria-atomic="true">
+      <div class="toast" :class="'toast-' + toast.tone" data-testid="toast" x-show="toast.show" x-transition role="status">
+        <span class="toast-icon">
+          <svg class="icon icon-sm" x-show="toast.tone !== 'error'"><use href="#i-check"></use></svg>
+          <svg class="icon icon-sm" x-show="toast.tone === 'error'"><use href="#i-alert"></use></svg>
+        </span>
+        <span class="toast-message" x-text="toast.message"></span>
+        <button class="toast-close" type="button" @click="dismissToast()" aria-label="Dismiss notification" title="Dismiss">
+          <svg class="icon icon-xs"><use href="#i-x"></use></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

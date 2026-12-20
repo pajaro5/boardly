@@ -1,0 +1,2635 @@
+/**
+ * Client logic tests for Boardly's Alpine app (`src/client/app.js` + api.js).
+ *
+ * Runs with Node's built-in test runner and no browser: the app is bundled with
+ * esbuild (already a dev dependency) while `alpinejs` is stubbed, then driven
+ * against an in-memory fake API (`fetch` mock) and fake browser globals
+ * (`localStorage`, `window`, and — for CSV/share tests — `document`/`Blob`/`URL`).
+ *
+ *   node --test src/client/__tests__/app.test.mjs
+ *
+ * These complement tests/e2e.mjs (which drives the real UI in Chrome): here we
+ * pin down getters, edge-case validation, error paths, DnD target computation
+ * and request payload shapes.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const tempDir = mkdtempSync(path.join(tmpdir(), 'boardly-client-test-'));
+process.on('exit', () => {
+  try {
+    rmSync(tempDir, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+// Bundle app.js with a stub Alpine (the real one needs a DOM at import time).
+const bundlePath = path.join(tempDir, 'app.bundle.mjs');
+await build({
+  entryPoints: [path.join(root, 'src', 'client', 'app.js')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: ['node20'],
+  outfile: bundlePath,
+  logLevel: 'silent',
+  plugins: [
+    {
+      name: 'stub-alpine',
+      setup(buildApi) {
+        buildApi.onResolve({ filter: /^alpinejs$/ }, () => ({ path: 'alpine-stub', namespace: 'stub' }));
+        buildApi.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
+          contents: 'export default { data() {}, start() {} };',
+          loader: 'js',
+        }));
+      },
+    },
+  ],
+});
+const { createAppData } = await import(pathToFileURL(bundlePath).href);
+
+/* -------------------------------------------------------------------------- */
+/* Fixtures (board 1 mirrors the reference board shape with 8 items)          */
+/* -------------------------------------------------------------------------- */
+
+const PEOPLE = [
+  { id: 1, name: 'Ruby Lancaster', role: 'Lead baker', initials: 'RL', color: '#e8827c', avatarUrl: '/assets/avatars/ruby.jpg' },
+  { id: 2, name: 'Miles Whitaker', role: 'Pastry chef', initials: 'MW', color: '#5b8def', avatarUrl: '/assets/avatars/miles.jpg' },
+  { id: 3, name: 'Grace Holloway', role: 'Operations lead', initials: 'GH', color: '#a25ddc', avatarUrl: '/assets/avatars/grace.jpg' },
+  { id: 4, name: 'Finn Wallace', role: 'Logistics', initials: 'FW', color: '#00a884', avatarUrl: '/assets/avatars/finn.jpg' },
+  { id: 5, name: 'Nora Winslow', role: 'Packaging', initials: 'NW', color: '#fdab3d', avatarUrl: '/assets/avatars/nora.jpg' },
+  { id: 6, name: 'Alex Morgan', role: 'Project manager', initials: 'AM', color: '#0073ea', avatarUrl: '/assets/avatars/alex.jpg' },
+];
+const person = (id) => PEOPLE.find((entry) => entry.id === id);
+
+const PRIORITIES = [
+  { value: 'High', label: 'High', color: '#e2445c', position: 0 },
+  { value: 'Medium', label: 'Medium', color: '#fdab3d', position: 1 },
+  { value: 'Low', label: 'Low', color: '#579bfc', position: 2 },
+];
+
+function makeItem(id, title, fields = {}) {
+  const assignees = (fields.assignees || []).map((personId) => ({ ...person(personId) }));
+  return {
+    id,
+    boardId: fields.boardId || 1,
+    title,
+    quantity: fields.quantity || '',
+    dueDate: fields.dueDate === undefined ? null : fields.dueDate,
+    statusId: fields.statusId,
+    groupId: fields.groupId,
+    priority: fields.priority || 'Medium',
+    description: fields.description || '',
+    position: fields.position || 0,
+    assigneeIds: assignees.map((entry) => entry.id),
+    assignees,
+    createdAt: '2027-01-12T09:00:00.000Z',
+    updatedAt: '2027-01-12T09:00:00.000Z',
+  };
+}
+
+function board1Payload() {
+  const items = [
+    makeItem(1, 'Alpha Buns', { quantity: '2 dozen', dueDate: '2027-02-03', statusId: 1, groupId: 1, priority: 'High', assignees: [1], position: 0, description: 'maple glaze' }),
+    makeItem(2, 'Beta Twists', { quantity: '2 dozen', dueDate: '2027-02-01', statusId: 2, groupId: 1, priority: 'High', assignees: [2, 3], position: 1, description: 'herbs' }),
+    makeItem(3, 'Gamma Donuts', { quantity: '5 dozen', dueDate: null, statusId: 2, groupId: 1, priority: 'Medium', assignees: [2, 5], position: 2, description: 'cider' }),
+    makeItem(4, 'Delta Danishes', { quantity: '3 dozen', dueDate: '2027-02-03', statusId: 3, groupId: 1, priority: 'Medium', assignees: [1], position: 3, description: 'pistachio' }),
+    makeItem(5, 'Epsilon Scones', { quantity: '5 dozen', dueDate: '2027-02-05', statusId: 4, groupId: 1, priority: 'Low', assignees: [3, 4], position: 4, description: 'cheddar' }),
+    makeItem(6, 'Zeta Loaves', { quantity: '4 dozen', dueDate: '2027-02-08', statusId: 1, groupId: 2, priority: 'Medium', assignees: [1], position: 5, description: 'sourdough' }),
+    makeItem(7, 'Eta Muffins', { quantity: '3 dozen', dueDate: '2027-02-09', statusId: 2, groupId: 2, priority: 'Low', assignees: [3], position: 6, description: 'blueberry' }),
+    makeItem(8, 'Theta Rye', { quantity: '12 mini', dueDate: '2027-02-09', statusId: 3, groupId: 2, priority: 'Medium', assignees: [5], position: 7, description: 'seeded' }),
+  ];
+  return {
+    board: {
+      id: 1,
+      name: 'ABC February Catering',
+      icon: '🧁',
+      kanbanColumn: 'status',
+      divideEnabled: true,
+      divideBy: 'group',
+      createdAt: '2027-01-12T09:00:00.000Z',
+      updatedAt: '2027-01-12T09:00:00.000Z',
+    },
+    groups: [
+      { id: 1, name: 'Feb Week 1', color: '#579bfc', position: 0 },
+      { id: 2, name: 'Feb Week 2', color: '#00c875', position: 1 },
+    ],
+    statuses: [
+      { id: 1, name: 'Gathering ingredients', color: '#0086c0', position: 0 },
+      { id: 2, name: 'Baking', color: '#fdab3d', position: 1 },
+      { id: 3, name: 'Packing', color: '#a25ddc', position: 2 },
+      { id: 4, name: 'Delivered', color: '#00c875', position: 3 },
+      { id: 5, name: 'Stuck', color: '#e2445c', position: 4 },
+    ],
+    priorities: PRIORITIES.map((entry) => ({ ...entry })),
+    people: PEOPLE.map((entry) => ({ ...entry })),
+    currentUser: { ...person(6) },
+    items,
+    meta: { itemCount: items.length, teamCount: PEOPLE.length },
+  };
+}
+
+function board2Payload() {
+  const items = [
+    makeItem(12, 'Finalize launch messaging', { boardId: 2, quantity: '1 brief', dueDate: '2027-03-01', statusId: 6, groupId: 3, priority: 'High', assignees: [6, 3], position: 0, description: 'Messaging brief' }),
+    makeItem(13, 'Design landing page hero', { boardId: 2, quantity: '3 concepts', dueDate: '2027-03-03', statusId: 7, groupId: 3, priority: 'High', assignees: [3], position: 1, description: 'Hero concepts' }),
+  ];
+  return {
+    board: {
+      id: 2,
+      name: 'Spring Product Launch',
+      icon: '🚀',
+      kanbanColumn: 'status',
+      divideEnabled: true,
+      divideBy: 'group',
+      createdAt: '2027-01-12T09:00:00.000Z',
+      updatedAt: '2027-01-12T09:00:00.000Z',
+    },
+    groups: [
+      { id: 3, name: 'Sprint 1', color: '#579bfc', position: 0 },
+      { id: 4, name: 'Sprint 2', color: '#a25ddc', position: 1 },
+    ],
+    statuses: [
+      { id: 6, name: 'Not started', color: '#c4c4c4', position: 0 },
+      { id: 7, name: 'In progress', color: '#fdab3d', position: 1 },
+      { id: 8, name: 'In review', color: '#a25ddc', position: 2 },
+      { id: 9, name: 'Done', color: '#00c875', position: 3 },
+      { id: 10, name: 'Stuck', color: '#e2445c', position: 4 },
+    ],
+    priorities: PRIORITIES.map((entry) => ({ ...entry })),
+    people: PEOPLE.map((entry) => ({ ...entry })),
+    currentUser: { ...person(6) },
+    items,
+    meta: { itemCount: items.length, teamCount: PEOPLE.length },
+  };
+}
+
+/** A brand-new empty board, shaped like the API's POST /api/boards response. */
+function newBoardPayload(id = 2, name = 'E2E Launch', icon = '🚀') {
+  return {
+    board: {
+      id,
+      name,
+      icon,
+      kanbanColumn: 'status',
+      divideEnabled: true,
+      divideBy: 'group',
+      createdAt: '2027-01-13T09:00:00.000Z',
+      updatedAt: '2027-01-13T09:00:00.000Z',
+    },
+    groups: [
+      { id: 5, name: 'Phase 1', color: '#579bfc', position: 0 },
+      { id: 6, name: 'Phase 2', color: '#a25ddc', position: 1 },
+    ],
+    statuses: [
+      { id: 11, name: 'Not started', color: '#c4c4c4', position: 0 },
+      { id: 12, name: 'In progress', color: '#fdab3d', position: 1 },
+      { id: 13, name: 'In review', color: '#a25ddc', position: 2 },
+      { id: 14, name: 'Done', color: '#00c875', position: 3 },
+      { id: 15, name: 'Stuck', color: '#e2445c', position: 4 },
+    ],
+    priorities: PRIORITIES.map((entry) => ({ ...entry })),
+    people: PEOPLE.map((entry) => ({ ...entry })),
+    currentUser: { ...person(6) },
+    items: [],
+    meta: { itemCount: 0, teamCount: PEOPLE.length },
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Fake browser / network environment                                         */
+/* -------------------------------------------------------------------------- */
+
+const created = (body) => ({ __status: 201, __body: body });
+const fail = (status, error) => ({ __status: status, __body: { error } });
+
+function jsonResponse(data, status = 200, statusText = '') {
+  return new Response(JSON.stringify(data), {
+    status,
+    statusText: statusText || (status === 201 ? 'Created' : status === 404 ? 'Not Found' : status >= 400 ? 'Error' : 'OK'),
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function installMockFetch(routes) {
+  const calls = [];
+  const previous = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    const pathUrl = String(url);
+    let body;
+    if (init.body !== undefined) {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        body = init.body;
+      }
+    }
+    calls.push({ method, url: pathUrl, body });
+    const handler = routes[`${method} ${pathUrl}`];
+    if (!handler) return jsonResponse({ error: `No fake route for ${method} ${pathUrl}` }, 404, 'Not Found');
+    const result = await handler({ method, url: pathUrl, body, calls });
+    if (result && result.__raw) return result.__raw;
+    if (result && result.__status) return jsonResponse(result.__body, result.__status);
+    return jsonResponse(result, 200);
+  };
+  let restored = false;
+  return {
+    calls,
+    restore() {
+      if (restored) return;
+      restored = true;
+      globalThis.fetch = previous;
+    },
+  };
+}
+
+function installStorage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  const storage = {
+    getItem: (key) => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => {
+      data.set(key, String(value));
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+    clear: () => data.clear(),
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
+  let restored = false;
+  return {
+    storage,
+    restore() {
+      if (restored) return;
+      restored = true;
+      if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+      else delete globalThis.localStorage;
+    },
+  };
+}
+
+function installWindow(innerWidth, href = 'http://127.0.0.1:3000/') {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', {
+    value: { innerWidth, location: { href } },
+    configurable: true,
+    writable: true,
+  });
+  let restored = false;
+  return {
+    restore() {
+      if (restored) return;
+      restored = true;
+      if (previous) Object.defineProperty(globalThis, 'window', previous);
+      else delete globalThis.window;
+    },
+  };
+}
+
+/** Install mock fetch/storage/window for one test; auto-restores via t.after. */
+function boot(t, routes, options = {}) {
+  const server = installMockFetch(routes);
+  const store = installStorage(options.storage || {});
+  const win = options.windowWidth == null ? null : installWindow(options.windowWidth, options.href);
+  const app = createAppData();
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      app.dismissToast();
+    } catch {
+      /* ignore */
+    }
+    if (win) win.restore();
+    store.restore();
+    server.restore();
+  };
+  t.after(cleanup);
+  return { app, server, store, win, cleanup };
+}
+
+/** A minimal in-memory "board server": GET /api/boards + GET /api/boards/:id. */
+function boardServer(payloads, boards = null) {
+  const state = { payloads };
+  state.summaries = () =>
+    (boards || Object.values(state.payloads)).map((payload) => ({
+      id: payload.board.id,
+      name: payload.board.name,
+      icon: payload.board.icon,
+      itemCount: payload.items.length,
+      updatedAt: payload.board.updatedAt,
+    }));
+  const routes = {
+    'GET /api/boards': () => ({ boards: state.summaries() }),
+  };
+  for (const id of Object.keys(payloads)) {
+    routes[`GET /api/boards/${id}`] = () => structuredClone(state.payloads[id]);
+  }
+  return { state, routes };
+}
+
+function fakeDataTransfer() {
+  const store = {};
+  return {
+    effectAllowed: '',
+    dropEffect: '',
+    setData(type, value) {
+      store[type] = String(value);
+    },
+    getData(type) {
+      return store[type] || '';
+    },
+  };
+}
+
+/** Patch helper mirroring the backend's item-move/append semantics. */
+function applyItemPatch(state, itemId, body, options = {}) {
+  if (options.fail) return options.fail;
+  const item = state.payloads[options.boardId || 1]?.items.find((entry) => entry.id === itemId);
+  if (!item) return fail(404, 'Item not found.');
+  const groupingKeys = ['statusId', 'groupId', 'priority'];
+  const changedGrouping = groupingKeys.some((key) => key in body && body[key] !== item[key]);
+  const previousPosition = item.position;
+  Object.assign(item, body);
+  // Like the real API: assigneeIds replaces the set and the assignees array follows it.
+  if (Array.isArray(body.assigneeIds)) {
+    item.assigneeIds = body.assigneeIds.slice();
+    item.assignees = body.assigneeIds.map((id) => PEOPLE.find((entry) => entry.id === id)).filter(Boolean).map((entry) => ({ ...entry }));
+  }
+  if (changedGrouping && body.position === undefined) {
+    const max = Math.max(...state.payloads[options.boardId || 1].items.map((entry) => entry.position));
+    item.position = max + 1;
+  }
+  item.updatedAt = '2027-01-13T09:00:00.000Z';
+  return { item: structuredClone(item), previousPosition };
+}
+
+const titleList = (items) => items.map((item) => item.title);
+const idList = (items) => items.map((item) => item.id);
+
+/* -------------------------------------------------------------------------- */
+/* loadApp / init                                                             */
+/* -------------------------------------------------------------------------- */
+
+test('init restores stored sidebar + last board, loadApp applies the payload', async (t) => {
+  const b1 = board1Payload();
+  const b2 = board2Payload();
+  const { state, routes } = boardServer({ 1: b1, 2: b2 });
+  const { app, store } = boot(t, routes, {
+    storage: { 'boardly.sidebarOpen': '0', 'boardly.lastBoardId': '2' },
+    windowWidth: 1600,
+  });
+
+  await app.init();
+
+  assert.equal(app.loading, false);
+  assert.equal(app.loadError, '');
+  assert.equal(app.sidebarOpen, false, 'stored sidebar preference is restored');
+  assert.equal(app.board.id, 2);
+  assert.equal(app.board.name, 'Spring Product Launch');
+  assert.equal(app.view, 'kanban');
+  assert.equal(app.items.length, 2);
+  assert.deepEqual(app.items[0].assignees.map((p) => p.name), ['Alex Morgan', 'Grace Holloway']);
+  assert.ok(Array.isArray(app.items[0].assigneeIds));
+  assert.equal(app.people.length, 6);
+  assert.equal(app.currentUser.name, 'Alex Morgan');
+  assert.equal(app.boards.length, 2);
+  assert.equal(app.boards[0].itemCount, 8);
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '2');
+  assert.equal(state.summaries().length, 2);
+});
+
+test('sidebar default: open on desktop, closed on phones; stored values win', async (t) => {
+  const b1 = board1Payload();
+  const { routes } = boardServer({ 1: b1 });
+
+  // Phone with no stored preference → drawer starts closed.
+  const phone = boot(t, routes, { windowWidth: 390 });
+  await phone.app.init();
+  assert.equal(phone.app.sidebarOpen, false);
+  phone.cleanup();
+
+  // Desktop default (no window defined at all → treated as desktop).
+  const desktop = boot(t, routes, { storage: {} });
+  await desktop.app.init();
+  assert.equal(desktop.app.sidebarOpen, true);
+  desktop.cleanup();
+
+  // Stored '1' wins even on a phone.
+  const stored = boot(t, routes, { storage: { 'boardly.sidebarOpen': '1' }, windowWidth: 390 });
+  await stored.app.init();
+  assert.equal(stored.app.sidebarOpen, true);
+  stored.cleanup();
+});
+
+test('loadApp falls back to the first board and surfaces errors / recovers on retry', async (t) => {
+  const b1 = board1Payload();
+  const { state, routes } = boardServer({ 1: b1 });
+  const flags = { listError: null, network: false, empty: false };
+  routes['GET /api/boards'] = () => {
+    if (flags.network) throw new TypeError('fetch failed');
+    if (flags.listError) return fail(500, flags.listError);
+    if (flags.empty) return { boards: [] };
+    return { boards: state.summaries() };
+  };
+  const { app, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '99' } });
+
+  await app.loadApp();
+  assert.equal(app.board.id, 1, 'stale stored id falls back to the first board');
+  assert.equal(app.loading, false);
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '1');
+
+  flags.listError = 'Database unavailable';
+  await app.loadApp();
+  assert.equal(app.loading, false);
+  assert.equal(app.loadError, 'Database unavailable');
+  assert.equal(app.board.id, 1, 'previous board state is kept when a reload fails');
+
+  flags.listError = null;
+  flags.network = true;
+  await app.loadApp();
+  assert.equal(app.loading, false);
+  assert.match(app.loadError, /Unable to reach the Boardly server/);
+
+  flags.network = false;
+  flags.empty = true;
+  await app.loadApp();
+  assert.match(app.loadError, /No boards were found/);
+
+  flags.empty = false;
+  await app.loadApp();
+  assert.equal(app.loading, false);
+  assert.equal(app.loadError, '');
+  assert.equal(app.board.id, 1);
+  assert.equal(app.items.length, 8);
+});
+
+/* -------------------------------------------------------------------------- */
+/* loadBoard / switchBoard                                                    */
+/* -------------------------------------------------------------------------- */
+
+test('loadBoard resets board-scoped state, keeps view/sort, persists the board id', async (t) => {
+  const b1 = board1Payload();
+  const b2 = board2Payload();
+  const { state, routes } = boardServer({ 1: b1, 2: b2 });
+  const { app, server, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+  assert.equal(app.board.id, 1);
+
+  app.search = 'beta';
+  app.selectedPersonIds = [1];
+  app.filterStatusIds = [2];
+  app.filterPriorityValues = ['High'];
+  app.filterGroupIds = [1];
+  app.sortBy = 'title-asc';
+  app.view = 'by-date';
+  app.collapsedRows = ['group-1'];
+  app.openMenu = 'board';
+  app.itemModal.open = true;
+  app.boardModal.open = true;
+  app.dragItemId = 2;
+  app.dragOverKey = 'group-1::status-2';
+  app.sidebarOpen = false;
+
+  const ok = await app.switchBoard(2);
+  assert.equal(ok, true);
+  assert.equal(app.board.id, 2);
+  assert.equal(app.items.length, 2);
+  assert.equal(app.search, '');
+  assert.deepEqual(app.selectedPersonIds, []);
+  assert.deepEqual(app.filterStatusIds, []);
+  assert.deepEqual(app.filterPriorityValues, []);
+  assert.deepEqual(app.filterGroupIds, []);
+  assert.deepEqual(app.collapsedRows, []);
+  assert.equal(app.openMenu, '');
+  assert.equal(app.itemModal.open, false);
+  assert.equal(app.boardModal.open, false);
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.view, 'by-date', 'view is kept across boards');
+  assert.equal(app.sortBy, 'title-asc', 'sort is kept across boards');
+  assert.equal(app.sidebarOpen, false, 'sidebar state is kept across boards');
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '2');
+  assert.equal(app.currentUser.id, 6, 'currentUser comes from the board payload');
+
+  // Switching to the board we are already on does nothing (no extra request).
+  const callsBefore = server.calls.length;
+  await app.switchBoard(2);
+  assert.equal(server.calls.length, callsBefore);
+
+  // Unknown views fall back to 'kanban' when a board loads.
+  app.view = 'nonsense';
+  await app.loadBoard(1);
+  assert.equal(app.view, 'kanban');
+});
+
+test('loadBoard failure keeps the previous state and toasts the API error', async (t) => {
+  const b1 = board1Payload();
+  const b2 = board2Payload();
+  const { state, routes } = boardServer({ 1: b1, 2: b2 });
+  let failBoard2 = false;
+  routes['GET /api/boards/2'] = () => (failBoard2 ? fail(500, 'Board store is offline') : structuredClone(state.payloads[2]));
+  const { app, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+  app.search = 'alpha';
+  app.selectedPersonIds = [1];
+  app.view = 'main';
+
+  failBoard2 = true;
+  const ok = await app.switchBoard(2);
+  assert.equal(ok, false);
+  assert.equal(app.board.id, 1, 'current board is untouched');
+  assert.equal(app.items.length, 8);
+  assert.equal(app.search, 'alpha', 'filters survive a failed switch');
+  assert.deepEqual(app.selectedPersonIds, [1]);
+  assert.equal(app.view, 'main');
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Board store is offline');
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '1', 'failed switch does not change the stored board');
+});
+
+/* -------------------------------------------------------------------------- */
+/* Filters + sort                                                             */
+/* -------------------------------------------------------------------------- */
+
+test('filteredItems: search covers every contract field, filters combine with AND', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  assert.deepEqual(idList(app.filteredItems), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(app.hasActiveFilters, false);
+  assert.equal(app.activeFilterCount, 0);
+  assert.equal(app.sortActive, false);
+
+  // Search: title, quantity, description, status name, group name, priority, assignee name.
+  app.search = 'scones';
+  assert.deepEqual(idList(app.filteredItems), [5], 'title');
+  app.search = '5 dozen';
+  assert.deepEqual(idList(app.filteredItems), [3, 5], 'quantity');
+  app.search = 'MAPLE';
+  assert.deepEqual(idList(app.filteredItems), [1], 'description, case-insensitive');
+  app.search = 'baking';
+  assert.deepEqual(idList(app.filteredItems), [2, 3, 7], 'status name');
+  app.search = 'feb week 2';
+  assert.deepEqual(idList(app.filteredItems), [6, 7, 8], 'group name');
+  app.search = 'high';
+  assert.deepEqual(idList(app.filteredItems), [1, 2], 'priority');
+  app.search = 'grace';
+  assert.deepEqual(idList(app.filteredItems), [2, 5, 7], 'assignee name');
+  app.search = '   ';
+  assert.deepEqual(idList(app.filteredItems), [1, 2, 3, 4, 5, 6, 7, 8], 'whitespace-only search is ignored');
+  assert.equal(app.hasActiveFilters, false);
+  assert.equal(app.activeFilterCount, 0);
+  app.search = 'sourdough';
+  assert.equal(app.hasActiveFilters, true);
+  assert.equal(app.activeFilterCount, 1);
+
+  // Person filter: at least one selected assignee.
+  app.search = '';
+  app.togglePersonFilter(3);
+  assert.deepEqual(idList(app.filteredItems), [2, 5, 7]);
+  app.togglePersonFilter(1);
+  assert.deepEqual(idList(app.filteredItems), [1, 2, 4, 5, 6, 7], 'people are OR-ed');
+  assert.equal(app.activeFilterCount, 2);
+
+  // Status filter is AND-ed with the person filter.
+  app.togglePersonFilter(1); // back to just Grace
+  app.toggleStatusFilter(2);
+  assert.deepEqual(idList(app.filteredItems), [2, 7]);
+  app.toggleStatusFilter(4);
+  assert.deepEqual(idList(app.filteredItems), [2, 5, 7], 'statuses are OR-ed within the filter');
+  app.togglePersonFilter(3); // remove Grace
+  app.togglePriorityFilter('High');
+  assert.deepEqual(idList(app.filteredItems), [2], 'priority AND status; no person filter');
+  app.clearFilters();
+
+  // Group filter: OR within the filter, AND across filters.
+  app.toggleGroupFilter(2);
+  assert.deepEqual(idList(app.filteredItems), [6, 7, 8]);
+  app.toggleGroupFilter(1);
+  assert.deepEqual(idList(app.filteredItems), [1, 2, 3, 4, 5, 6, 7, 8]);
+  app.toggleStatusFilter(4);
+  assert.deepEqual(idList(app.filteredItems), [5], 'group OR group, AND status');
+  app.clearFilters();
+
+  // Active-filter count = search (1) + selected values across the four filters.
+  app.clearFilters();
+  app.search = 'alpha';
+  app.togglePersonFilter(1);
+  app.togglePersonFilter(3);
+  app.toggleStatusFilter(1);
+  app.toggleStatusFilter(2);
+  app.togglePriorityFilter('High');
+  app.toggleGroupFilter(1);
+  assert.equal(app.activeFilterCount, 7);
+  assert.equal(app.hasActiveFilters, true);
+
+  // clearFilters clears search + filters but leaves sort alone.
+  app.sortBy = 'title-desc';
+  app.clearFilters();
+  assert.equal(app.search, '');
+  assert.deepEqual(app.selectedPersonIds, []);
+  assert.deepEqual(app.filterStatusIds, []);
+  assert.deepEqual(app.filterPriorityValues, []);
+  assert.deepEqual(app.filterGroupIds, []);
+  assert.equal(app.sortBy, 'title-desc');
+  assert.equal(app.hasActiveFilters, false);
+  assert.equal(app.sortActive, true);
+});
+
+test('filteredItems: sorting rules (default, title, due dates with undated last, priority)', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  const sorted = () => titleList(app.filteredItems);
+  assert.deepEqual(sorted(), ['Alpha Buns', 'Beta Twists', 'Gamma Donuts', 'Delta Danishes', 'Epsilon Scones', 'Zeta Loaves', 'Eta Muffins', 'Theta Rye']);
+
+  app.setSort('title-asc');
+  assert.equal(app.sortBy, 'title-asc');
+  assert.deepEqual(sorted(), ['Alpha Buns', 'Beta Twists', 'Delta Danishes', 'Epsilon Scones', 'Eta Muffins', 'Gamma Donuts', 'Theta Rye', 'Zeta Loaves']);
+
+  app.setSort('title-desc');
+  assert.deepEqual(sorted(), ['Zeta Loaves', 'Theta Rye', 'Gamma Donuts', 'Eta Muffins', 'Epsilon Scones', 'Delta Danishes', 'Beta Twists', 'Alpha Buns']);
+
+  app.setSort('due-asc');
+  assert.deepEqual(sorted(), ['Beta Twists', 'Alpha Buns', 'Delta Danishes', 'Epsilon Scones', 'Zeta Loaves', 'Eta Muffins', 'Theta Rye', 'Gamma Donuts']);
+
+  app.setSort('due-desc');
+  assert.deepEqual(sorted(), ['Eta Muffins', 'Theta Rye', 'Zeta Loaves', 'Epsilon Scones', 'Alpha Buns', 'Delta Danishes', 'Beta Twists', 'Gamma Donuts']);
+
+  app.setSort('priority-desc');
+  assert.deepEqual(sorted(), ['Alpha Buns', 'Beta Twists', 'Gamma Donuts', 'Delta Danishes', 'Zeta Loaves', 'Theta Rye', 'Epsilon Scones', 'Eta Muffins']);
+
+  // Sorting also affects lane items and dashboard upcoming / table groups.
+  app.setSort('due-asc');
+  const rows = app.laneRows;
+  const week2 = rows.find((row) => row.key === 'group-2');
+  assert.deepEqual(idList(week2.lanes[1].items), [7], 'lane items keep the filtered/sorted order');
+  assert.deepEqual(idList(app.dashboard.upcoming), [2, 1, 4, 5, 6, 7]);
+
+  // Invalid sort values fall back to default.
+  app.setSort('bogus');
+  assert.equal(app.sortBy, 'default');
+
+  // setSort closes an open menu.
+  app.openMenu = 'sort';
+  app.setSort('title-asc');
+  assert.equal(app.openMenu, '');
+});
+
+/* -------------------------------------------------------------------------- */
+/* laneColumns / laneRows                                                     */
+/* -------------------------------------------------------------------------- */
+
+test('laneColumns + laneRows: group swimlanes, status lanes, counts and pcts', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  assert.deepEqual(app.laneColumns, [
+    { key: 'status-1', kind: 'status', value: 1, label: 'Gathering ingredients', color: '#0086c0' },
+    { key: 'status-2', kind: 'status', value: 2, label: 'Baking', color: '#fdab3d' },
+    { key: 'status-3', kind: 'status', value: 3, label: 'Packing', color: '#a25ddc' },
+    { key: 'status-4', kind: 'status', value: 4, label: 'Delivered', color: '#00c875' },
+    { key: 'status-5', kind: 'status', value: 5, label: 'Stuck', color: '#e2445c' },
+  ]);
+
+  const rows = app.laneRows;
+  assert.deepEqual(rows.map((row) => row.key), ['group-1', 'group-2']);
+  assert.deepEqual(rows.map((row) => row.kind), ['group', 'group']);
+  assert.deepEqual(rows.map((row) => row.value), [1, 2]);
+  assert.deepEqual(rows.map((row) => row.label), ['Feb Week 1', 'Feb Week 2']);
+  assert.deepEqual(rows.map((row) => row.color), ['#579bfc', '#00c875']);
+  assert.deepEqual(rows.map((row) => row.count), [5, 3]);
+  assert.deepEqual(idList(rows[0].items), [1, 2, 3, 4, 5]);
+  assert.deepEqual(idList(rows[1].items), [6, 7, 8]);
+
+  // Every lane column is present in every row, in laneColumns order, even when empty.
+  for (const row of rows) {
+    assert.deepEqual(row.lanes.map((lane) => lane.key), ['status-1', 'status-2', 'status-3', 'status-4', 'status-5']);
+    assert.deepEqual(row.lanes.map((lane) => lane.column.label), ['Gathering ingredients', 'Baking', 'Packing', 'Delivered', 'Stuck']);
+  }
+  assert.deepEqual(rows[0].lanes.map((lane) => lane.dropKey), [
+    'group-1::status-1', 'group-1::status-2', 'group-1::status-3', 'group-1::status-4', 'group-1::status-5',
+  ]);
+  assert.deepEqual(rows[0].lanes.map((lane) => lane.count), [1, 2, 1, 1, 0]);
+  assert.deepEqual(rows[0].lanes.map((lane) => lane.pct), [20, 40, 20, 20, 0]);
+  assert.deepEqual(rows[1].lanes.map((lane) => lane.count), [1, 1, 1, 0, 0]);
+  assert.deepEqual(rows[1].lanes.map((lane) => lane.pct), [33.33333333333333, 33.33333333333333, 33.33333333333333, 0, 0]);
+  assert.deepEqual(idList(rows[0].lanes[1].items), [2, 3]);
+  assert.equal(rows[0].lanes[4].count, 0, 'empty lanes are kept');
+  assert.equal(rows[0].lanes[4].dropKey, 'group-1::status-5');
+  assert.deepEqual(rows[0].lanes[0].column, app.laneColumns[0]);
+
+  assert.equal(app.showPriorityOnCards, false);
+});
+
+test('laneRows: priority swimlanes, status swimlanes + priority lanes, divide off, empty rows', async (t) => {
+  const state = { payload: board1Payload() };
+  const routes = {
+    'GET /api/boards': () => ({ boards: [{ id: 1, name: state.payload.board.name, icon: state.payload.board.icon, itemCount: state.payload.items.length, updatedAt: state.payload.board.updatedAt }] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+  };
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  const reload = async (mutate) => {
+    mutate(state.payload);
+    await app.loadBoard(1);
+  };
+
+  await reload(() => {});
+  assert.equal(app.board.id, 1);
+
+  // Divide by priority (Kanban column stays Status).
+  await reload((payload) => {
+    payload.board.divideBy = 'priority';
+  });
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['priority-High', 'priority-Medium', 'priority-Low']);
+  assert.deepEqual(app.laneRows.map((row) => row.kind), ['priority', 'priority', 'priority']);
+  assert.deepEqual(app.laneRows.map((row) => row.value), ['High', 'Medium', 'Low']);
+  assert.deepEqual(app.laneRows.map((row) => row.label), ['High', 'Medium', 'Low']);
+  assert.deepEqual(app.laneRows.map((row) => row.color), ['#e2445c', '#fdab3d', '#579bfc']);
+  assert.deepEqual(app.laneRows.map((row) => row.count), [2, 4, 2]);
+  assert.deepEqual(idList(app.laneRows[0].items), [1, 2]);
+  assert.deepEqual(idList(app.laneRows[1].items), [3, 4, 6, 8]);
+  assert.deepEqual(idList(app.laneRows[2].items), [5, 7]);
+  assert.deepEqual(app.laneRows[0].lanes.map((lane) => lane.count), [1, 1, 0, 0, 0]);
+  assert.deepEqual(app.laneRows[0].lanes.map((lane) => lane.pct), [50, 50, 0, 0, 0]);
+  assert.equal(app.laneRows[0].lanes[0].dropKey, 'priority-High::status-1');
+  // Low priority: Eta Muffins (Baking) + Epsilon Scones (Delivered).
+  assert.deepEqual(app.laneRows[2].lanes.map((lane) => lane.count), [0, 1, 0, 1, 0]);
+  assert.deepEqual(app.laneRows[2].lanes.map((lane) => lane.pct), [0, 50, 0, 50, 0]);
+  // Medium: Gamma (Baking), Delta (Packing), Zeta (Gathering), Theta (Packing).
+  assert.deepEqual(app.laneRows[1].lanes.map((lane) => lane.count), [1, 1, 2, 0, 0]);
+  assert.equal(app.showPriorityOnCards, true, 'priority appears on cards when dividing by priority');
+
+  // Divide by status, Kanban column Priority → status rows, priority lanes, empty Stuck row kept.
+  await reload((payload) => {
+    payload.board.divideBy = 'status';
+    payload.board.kanbanColumn = 'priority';
+  });
+  assert.deepEqual(app.laneColumns.map((column) => column.key), ['priority-High', 'priority-Medium', 'priority-Low']);
+  assert.deepEqual(app.laneColumns.map((column) => column.label), ['High', 'Medium', 'Low']);
+  assert.deepEqual(app.laneColumns.map((column) => column.kind), ['priority', 'priority', 'priority']);
+  assert.deepEqual(app.laneColumns.map((column) => column.value), ['High', 'Medium', 'Low']);
+  assert.deepEqual(app.laneColumns.map((column) => column.color), ['#e2445c', '#fdab3d', '#579bfc']);
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['status-1', 'status-2', 'status-3', 'status-4', 'status-5']);
+  assert.deepEqual(app.laneRows.map((row) => row.kind), ['status', 'status', 'status', 'status', 'status']);
+  assert.deepEqual(app.laneRows.map((row) => row.value), [1, 2, 3, 4, 5]);
+  assert.deepEqual(app.laneRows.map((row) => row.label), ['Gathering ingredients', 'Baking', 'Packing', 'Delivered', 'Stuck']);
+  assert.deepEqual(app.laneRows.map((row) => row.color), ['#0086c0', '#fdab3d', '#a25ddc', '#00c875', '#e2445c']);
+  assert.deepEqual(app.laneRows.map((row) => row.count), [2, 3, 2, 1, 0]);
+  assert.deepEqual(app.laneRows[0].lanes.map((lane) => lane.key), ['priority-High', 'priority-Medium', 'priority-Low']);
+  assert.deepEqual(app.laneRows[0].lanes.map((lane) => lane.count), [1, 1, 0]);
+  assert.deepEqual(app.laneRows[0].lanes.map((lane) => lane.pct), [50, 50, 0]);
+  assert.equal(app.laneRows[0].lanes[0].dropKey, 'status-1::priority-High');
+  assert.deepEqual(app.laneRows[1].lanes.map((lane) => lane.count), [1, 1, 1]);
+  // Packing: Delta Danishes + Theta Rye, both Medium priority.
+  assert.deepEqual(app.laneRows[2].lanes.map((lane) => lane.count), [0, 2, 0]);
+  // Stuck has no items, yet its row and all three lanes exist.
+  assert.deepEqual(app.laneRows[4].lanes.map((lane) => lane.count), [0, 0, 0]);
+  assert.deepEqual(app.laneRows[4].lanes.map((lane) => lane.pct), [0, 0, 0]);
+  assert.equal(app.laneRows[4].lanes.length, 3);
+  assert.deepEqual(app.laneRows[4].items, []);
+  assert.equal(app.showPriorityOnCards, true, 'priority appears on cards when priority is the Kanban column');
+
+  // Divide off → exactly one 'none' row, every lane present, pcts sum to 100.
+  await reload((payload) => {
+    payload.board.divideEnabled = false;
+    payload.board.divideBy = 'group';
+    payload.board.kanbanColumn = 'status';
+  });
+  assert.equal(app.laneRows.length, 1);
+  const all = app.laneRows[0];
+  assert.equal(all.key, 'all');
+  assert.equal(all.kind, 'none');
+  assert.equal(all.value, null);
+  assert.equal(all.label, '');
+  assert.equal(all.color, '#579bfc');
+  assert.equal(all.count, 8);
+  assert.equal(all.items.length, 8);
+  assert.deepEqual(all.lanes.map((lane) => lane.dropKey), [
+    'all::status-1', 'all::status-2', 'all::status-3', 'all::status-4', 'all::status-5',
+  ]);
+  assert.deepEqual(all.lanes.map((lane) => lane.count), [2, 3, 2, 1, 0]);
+  assert.deepEqual(all.lanes.map((lane) => lane.pct), [25, 37.5, 25, 12.5, 0]);
+  assert.equal(app.showPriorityOnCards, false);
+
+  // Divide disabled with divideBy priority → cards do NOT show priority (contract formula).
+  await reload((payload) => {
+    payload.board.divideEnabled = false;
+    payload.board.divideBy = 'priority';
+  });
+  assert.equal(app.showPriorityOnCards, false);
+
+  // Filtered to zero matches: rows and lanes stay (configured dimensions), counts are 0.
+  await reload((payload) => {
+    payload.board.divideEnabled = true;
+    payload.board.divideBy = 'group';
+  });
+  app.search = 'nothing-matches-this';
+  assert.equal(app.filteredItems.length, 0);
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['group-1', 'group-2']);
+  assert.deepEqual(app.laneRows.map((row) => row.count), [0, 0]);
+  for (const row of app.laneRows) {
+    assert.equal(row.lanes.length, 5);
+    assert.deepEqual(row.lanes.map((lane) => lane.count), [0, 0, 0, 0, 0]);
+    assert.deepEqual(row.lanes.map((lane) => lane.pct), [0, 0, 0, 0, 0]);
+  }
+  app.clearFilters();
+
+  // A brand-new empty board still renders its two swimlanes and all ten lanes.
+  await reload((payload) => {
+    payload.items = [];
+    payload.meta.itemCount = 0;
+  });
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['group-1', 'group-2']);
+  assert.equal(app.laneRows.reduce((sum, row) => sum + row.lanes.length, 0), 10);
+  assert.equal(app.laneRows.every((row) => row.count === 0 && row.items.length === 0), true);
+});
+
+test('toggleRow collapses/expands swimlanes and showPriorityOnCards follows the board settings', async (t) => {
+  const state = { payload: board1Payload() };
+  const routes = {
+    'GET /api/boards': () => ({ boards: [] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+  };
+  const { app } = boot(t, routes);
+  await app.loadBoard(1);
+
+  app.toggleRow('group-1');
+  assert.deepEqual(app.collapsedRows, ['group-1']);
+  app.toggleRow('group-2');
+  assert.deepEqual(app.collapsedRows, ['group-1', 'group-2']);
+  app.toggleRow('group-1');
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  app.toggleRow('group-2');
+  assert.deepEqual(app.collapsedRows, []);
+
+  state.payload.board.kanbanColumn = 'priority';
+  await app.loadBoard(1);
+  assert.equal(app.showPriorityOnCards, true);
+
+  state.payload.board.kanbanColumn = 'status';
+  state.payload.board.divideBy = 'priority';
+  await app.loadBoard(1);
+  assert.equal(app.showPriorityOnCards, true);
+});
+
+/* -------------------------------------------------------------------------- */
+/* tableGroups                                                                */
+/* -------------------------------------------------------------------------- */
+
+test('tableGroups: main, by-status and by-date groupings', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  // Non-table views have no table groups.
+  assert.deepEqual(app.tableGroups, []);
+  app.view = 'dashboard';
+  assert.deepEqual(app.tableGroups, []);
+  assert.equal(app.showTableGroupHeaders, false);
+
+  // Main Table: one group with every filtered item.
+  app.view = 'main';
+  assert.equal(app.showTableGroupHeaders, false);
+  const main = app.tableGroups;
+  assert.equal(main.length, 1);
+  assert.equal(main[0].key, 'all');
+  assert.equal(main[0].kind, 'none');
+  assert.equal(main[0].label, '');
+  assert.equal(main[0].color, '#579bfc');
+  assert.equal(main[0].count, 8);
+  assert.deepEqual(idList(main[0].items), idList(app.filteredItems));
+  assert.deepEqual(main[0].items, app.filteredItems);
+
+  // Group By Status: only statuses that have filtered items, in status order.
+  app.view = 'by-status';
+  assert.equal(app.showTableGroupHeaders, true);
+  let groups = app.tableGroups;
+  assert.deepEqual(groups.map((group) => group.key), ['status-1', 'status-2', 'status-3', 'status-4']);
+  assert.deepEqual(groups.map((group) => group.kind), ['status', 'status', 'status', 'status']);
+  assert.deepEqual(groups.map((group) => group.label), ['Gathering ingredients', 'Baking', 'Packing', 'Delivered']);
+  assert.deepEqual(groups.map((group) => group.color), ['#0086c0', '#fdab3d', '#a25ddc', '#00c875']);
+  assert.deepEqual(groups.map((group) => group.count), [2, 3, 2, 1]);
+  assert.deepEqual(groups.map((group) => idList(group.items)), [[1, 6], [2, 3, 7], [4, 8], [5]]);
+  assert.equal(groups.some((group) => group.key === 'status-5'), false, 'empty statuses are omitted');
+
+  app.search = 'theta';
+  groups = app.tableGroups;
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].key, 'status-3');
+  assert.deepEqual(groups[0].items.map((item) => item.title), ['Theta Rye']);
+  app.search = 'no-such-item';
+  assert.deepEqual(app.tableGroups, [], 'no matching items → no groups');
+  app.search = '';
+
+  // Grouped by Date: ascending dates, undated last as "No due date".
+  app.view = 'by-date';
+  assert.equal(app.showTableGroupHeaders, true);
+  groups = app.tableGroups;
+  assert.deepEqual(groups.map((group) => group.key), [
+    'date-2027-02-01', 'date-2027-02-03', 'date-2027-02-05', 'date-2027-02-08', 'date-2027-02-09', 'date-none',
+  ]);
+  assert.deepEqual(groups.map((group) => group.label), [
+    'Feb 1, 2027', 'Feb 3, 2027', 'Feb 5, 2027', 'Feb 8, 2027', 'Feb 9, 2027', 'No due date',
+  ]);
+  assert.deepEqual(groups.map((group) => group.count), [1, 2, 1, 1, 2, 1]);
+  assert.deepEqual(groups.map((group) => group.kind), ['date', 'date', 'date', 'date', 'date', 'date']);
+  assert.deepEqual(groups.map((group) => group.color), Array(6).fill('#579bfc'));
+  assert.deepEqual(groups.map((group) => idList(group.items)), [[2], [1, 4], [5], [6], [7, 8], [3]]);
+
+  // Status filter + date view composes.
+  app.toggleStatusFilter(2);
+  assert.deepEqual(app.tableGroups.map((group) => group.key), ['date-2027-02-01', 'date-2027-02-09', 'date-none']);
+  assert.deepEqual(app.tableGroups.map((group) => group.count), [1, 1, 1]);
+  app.clearFilters();
+  app.view = 'kanban';
+});
+
+/* -------------------------------------------------------------------------- */
+/* dashboard                                                                  */
+/* -------------------------------------------------------------------------- */
+
+test('dashboard: totals, completion rate, status breakdown, workload and upcoming', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  let dash = app.dashboard;
+  assert.equal(dash.total, 8);
+  assert.equal(dash.completed, 1, 'only "Delivered" counts as completed');
+  assert.equal(dash.open, 7);
+  assert.equal(dash.highPriority, 2);
+  assert.equal(dash.teamCount, 6, 'teamCount is the workspace people count');
+  assert.equal(dash.completionRate, 13, '1/8 rounds to 13');
+  assert.deepEqual(dash.statusBreakdown, [
+    { id: 1, name: 'Gathering ingredients', color: '#0086c0', count: 2, pct: 25 },
+    { id: 2, name: 'Baking', color: '#fdab3d', count: 3, pct: 38 },
+    { id: 3, name: 'Packing', color: '#a25ddc', count: 2, pct: 25 },
+    { id: 4, name: 'Delivered', color: '#00c875', count: 1, pct: 13 },
+    { id: 5, name: 'Stuck', color: '#e2445c', count: 0, pct: 0 },
+  ]);
+  assert.deepEqual(dash.workload.map((entry) => [entry.person.name, entry.count, entry.pct]), [
+    ['Grace Holloway', 3, 100],
+    ['Ruby Lancaster', 3, 100],
+    ['Miles Whitaker', 2, 67],
+    ['Nora Winslow', 2, 67],
+    ['Finn Wallace', 1, 33],
+  ]);
+  assert.deepEqual(idList(dash.upcoming), [2, 1, 4, 5, 6, 7], 'earliest six dated items, undated excluded');
+
+  // Filter by High priority → every metric recomputes from filteredItems.
+  app.togglePriorityFilter('High');
+  dash = app.dashboard;
+  assert.equal(dash.total, 2);
+  assert.equal(dash.completed, 0);
+  assert.equal(dash.open, 2);
+  assert.equal(dash.highPriority, 2);
+  assert.equal(dash.completionRate, 0);
+  assert.deepEqual(dash.statusBreakdown.map((entry) => [entry.count, entry.pct]), [[1, 50], [1, 50], [0, 0], [0, 0], [0, 0]]);
+  assert.deepEqual(dash.workload.map((entry) => [entry.person.name, entry.count, entry.pct]), [
+    ['Grace Holloway', 1, 100],
+    ['Miles Whitaker', 1, 100],
+    ['Ruby Lancaster', 1, 100],
+  ]);
+  assert.deepEqual(idList(dash.upcoming), [2, 1]);
+  app.clearFilters();
+
+  // Filter to Grace: 3 items, one Delivered → 33%.
+  app.togglePersonFilter(3);
+  dash = app.dashboard;
+  assert.equal(dash.total, 3);
+  assert.equal(dash.completed, 1);
+  assert.equal(dash.open, 2);
+  assert.equal(dash.highPriority, 1);
+  assert.equal(dash.completionRate, 33);
+  assert.deepEqual(dash.statusBreakdown.map((entry) => [entry.count, entry.pct]), [[0, 0], [2, 67], [0, 0], [1, 33], [0, 0]]);
+  assert.deepEqual(dash.workload.map((entry) => [entry.person.name, entry.count, entry.pct]), [
+    ['Grace Holloway', 3, 100],
+    ['Finn Wallace', 1, 33],
+    ['Miles Whitaker', 1, 33],
+  ]);
+  assert.deepEqual(idList(dash.upcoming), [2, 5, 7]);
+  app.clearFilters();
+
+  // No matches: zeroed dashboard, still all five statuses in the breakdown.
+  app.search = 'zzz-no-match';
+  dash = app.dashboard;
+  assert.equal(dash.total, 0);
+  assert.equal(dash.completed, 0);
+  assert.equal(dash.open, 0);
+  assert.equal(dash.highPriority, 0);
+  assert.equal(dash.completionRate, 0);
+  assert.equal(dash.teamCount, 6);
+  assert.equal(dash.statusBreakdown.length, 5);
+  assert.equal(dash.statusBreakdown.every((entry) => entry.count === 0 && entry.pct === 0), true);
+  assert.deepEqual(dash.workload, []);
+  assert.deepEqual(dash.upcoming, []);
+  app.clearFilters();
+});
+
+test('dashboard "completed" matches Delivered/Done/Complete status names', async (t) => {
+  const state = { payload: board2Payload() };
+  const routes = {
+    'GET /api/boards': () => ({ boards: [] }),
+    'GET /api/boards/2': () => structuredClone(state.payload),
+  };
+  const { app } = boot(t, routes);
+  await app.loadBoard(2);
+
+  // Add a "Done" item and a "Stuck" item.
+  state.payload.items.push(
+    makeItem(14, 'Publish press kit', { boardId: 2, statusId: 9, groupId: 3, priority: 'Low', assignees: [1], position: 2 }),
+    makeItem(15, 'QA checkout flow', { boardId: 2, statusId: 10, groupId: 4, priority: 'High', assignees: [4], position: 3 }),
+  );
+  state.payload.meta.itemCount = 4;
+  await app.loadBoard(2);
+
+  const dash = app.dashboard;
+  assert.equal(dash.total, 4);
+  assert.equal(dash.completed, 1, '"Done" counts as completed');
+  assert.equal(dash.completionRate, 25);
+  assert.equal(dash.highPriority, 3);
+  assert.deepEqual(dash.workload.map((entry) => entry.person.name), ['Grace Holloway', 'Alex Morgan', 'Finn Wallace', 'Ruby Lancaster']);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Helpers: dates, colours, overdue, assignees                                */
+/* -------------------------------------------------------------------------- */
+
+test('date/colour/label helpers and isOverdue', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  assert.equal(app.formatDate('2027-02-03'), 'Feb 3');
+  assert.equal(app.formatDate('2027-12-31'), 'Dec 31');
+  assert.equal(app.formatDate(''), '');
+  assert.equal(app.formatDate(null), '');
+  assert.equal(app.formatDate(undefined), '');
+  assert.equal(app.formatDate('not-a-date'), '');
+  assert.equal(app.formatDateLong('2027-02-03'), 'Feb 3, 2027');
+  assert.equal(app.formatDateLong(''), '');
+  assert.equal(app.formatDateLong(null), '');
+  assert.equal(app.formatDateLong('2027-13-40'), '');
+
+  assert.equal(app.statusColor(1), '#0086c0');
+  assert.equal(app.statusColor(4), '#00c875');
+  assert.equal(app.statusColor(999), '#c4c4c4');
+  assert.equal(app.statusColor(null), '#c4c4c4');
+  assert.equal(app.statusName(2), 'Baking');
+  assert.equal(app.statusName(999), '');
+  assert.equal(app.statusName(null), '');
+  assert.equal(app.groupColor(2), '#00c875');
+  assert.equal(app.groupColor(999), '#579bfc');
+  assert.equal(app.groupName(1), 'Feb Week 1');
+  assert.equal(app.groupName(999), '');
+  assert.equal(app.priorityColor('High'), '#e2445c');
+  assert.equal(app.priorityColor('Medium'), '#fdab3d');
+  assert.equal(app.priorityColor('Low'), '#579bfc');
+  assert.equal(app.priorityColor('Urgent'), '#c4c4c4');
+  assert.equal(app.priorityColor(null), '#c4c4c4');
+
+  // isOverdue: before today's local midnight and not completed.
+  const isoDaysFromToday = (offset) => {
+    const date = new Date();
+    date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() + offset);
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${date.getFullYear()}-${month}-${day}`;
+  };
+  assert.equal(app.isOverdue({ dueDate: isoDaysFromToday(-1), statusId: 1 }), true, 'yesterday + open status');
+  assert.equal(app.isOverdue({ dueDate: isoDaysFromToday(-5), statusId: 2 }), true);
+  assert.equal(app.isOverdue({ dueDate: isoDaysFromToday(-1), statusId: 4 }), false, 'completed status is never overdue');
+  assert.equal(app.isOverdue({ dueDate: isoDaysFromToday(0), statusId: 1 }), false, 'due today is not overdue');
+  assert.equal(app.isOverdue({ dueDate: isoDaysFromToday(1), statusId: 1 }), false);
+  assert.equal(app.isOverdue({ dueDate: null, statusId: 1 }), false);
+  assert.equal(app.isOverdue({ dueDate: 'garbage', statusId: 1 }), false);
+  assert.equal(app.isOverdue(null), false);
+
+  // Assignee helpers.
+  assert.deepEqual(app.assigneesFor(app.items[1]).map((entry) => entry.name), ['Miles Whitaker', 'Grace Holloway']);
+  assert.deepEqual(app.assigneesFor({ assigneeIds: [3, 1] }).map((entry) => entry.name), ['Grace Holloway', 'Ruby Lancaster']);
+  assert.deepEqual(app.assigneesFor({ assigneeIds: [] }), []);
+  assert.equal(app.personById(4).name, 'Finn Wallace');
+  assert.equal(app.personById(999), null);
+  assert.equal(app.itemById(5).title, 'Epsilon Scones');
+  assert.equal(app.itemById(999), null);
+});
+
+test('applyBoardPayload hydrates partial items, sorts by position and syncs board summaries', async (t) => {
+  const b1 = board1Payload();
+  const { state, routes } = boardServer({ 1: b1 });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  const payload = board1Payload();
+  payload.board.name = 'Renamed Board';
+  payload.board.icon = '🎯';
+  payload.meta.itemCount = 42;
+  // Unordered items; remove derived arrays from the first one to test hydration.
+  payload.items = [payload.items[7], { ...payload.items[0], assignees: undefined, assigneeIds: [3, 1] }, payload.items[2]];
+  payload.items[0].position = 7;
+  payload.items[1].position = 0;
+  payload.items[2].position = 2;
+  state.payloads[1] = payload;
+
+  app.applyBoardPayload(await (await fetch('/api/boards/1')).json());
+
+  assert.deepEqual(idList(app.items), [1, 3, 8], 'items sorted by position asc');
+  assert.deepEqual(app.items[0].assigneeIds, [3, 1], 'assigneeIds order preserved');
+  assert.deepEqual(app.items[0].assignees.map((entry) => entry.name), ['Grace Holloway', 'Ruby Lancaster'], 'assignees derived from assigneeIds');
+  assert.equal(app.items[0].priority, 'High');
+  assert.equal(app.items[1].quantity, '5 dozen');
+  assert.equal(app.boards[0].name, 'Renamed Board', 'summary name synced');
+  assert.equal(app.boards[0].icon, '🎯', 'summary icon synced');
+  assert.equal(app.boards[0].itemCount, 42, 'summary itemCount synced from meta');
+  assert.equal(app.board.name, 'Renamed Board');
+
+  // replaceItem: existing item replaced in canonical order; unknown item inserted.
+  app.replaceItem({ ...app.items[0], position: 99, title: 'Moved to the end' });
+  assert.equal(app.items[app.items.length - 1].title, 'Moved to the end');
+  app.replaceItem({ ...payload.items[2], id: 50, position: 1, title: 'Inserted mid-list' });
+  assert.deepEqual(idList(app.items), [50, 3, 8, 1]);
+  assert.equal(app.items.find((entry) => entry.id === 50).title, 'Inserted mid-list');
+});
+
+/* -------------------------------------------------------------------------- */
+/* Item modal: open / prefill / validation                                    */
+/* -------------------------------------------------------------------------- */
+
+test('item modal: open new/edit, prefill from lane context, assignee toggling, local validation', async (t) => {
+  const state = { payload: board1Payload() };
+  const routes = {
+    'GET /api/boards': () => ({ boards: [] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+  };
+  const { app, server } = boot(t, routes);
+  await app.loadBoard(1);
+
+  // openNewItem defaults.
+  app.openMenu = 'filter';
+  app.openNewItem();
+  assert.equal(app.openMenu, '');
+  assert.equal(app.itemModal.open, true);
+  assert.equal(app.itemModal.mode, 'create');
+  assert.equal(app.itemModal.itemId, null);
+  assert.equal(app.itemModal.title, '');
+  assert.equal(app.itemModal.quantity, '');
+  assert.equal(app.itemModal.dueDate, '');
+  assert.equal(app.itemModal.statusId, 1, 'first status by position');
+  assert.equal(app.itemModal.groupId, 1, 'first group by position');
+  assert.equal(app.itemModal.priority, 'Medium');
+  assert.deepEqual(app.itemModal.assigneeIds, []);
+  assert.equal(app.itemModal.description, '');
+  assert.equal(app.itemModal.error, '');
+  assert.equal(app.itemModal.saving, false);
+
+  // Context is applied when valid, ignored when not part of this board.
+  app.openNewItem({ groupId: 2, statusId: 4, priority: 'High' });
+  assert.equal(app.itemModal.groupId, 2);
+  assert.equal(app.itemModal.statusId, 4);
+  assert.equal(app.itemModal.priority, 'High');
+  app.openNewItem({ groupId: 999, statusId: 'nope', priority: 'Urgent' });
+  assert.equal(app.itemModal.groupId, 1);
+  assert.equal(app.itemModal.statusId, 1);
+  assert.equal(app.itemModal.priority, 'Medium');
+
+  // addItemToLane: group row + status lane.
+  const rows = app.laneRows;
+  app.addItemToLane(rows[1], rows[1].lanes[3]);
+  assert.equal(app.itemModal.groupId, 2);
+  assert.equal(app.itemModal.statusId, 4);
+  assert.equal(app.itemModal.priority, 'Medium');
+
+  // Divide disabled row ('none') + lane → first group, lane status, Medium.
+  state.payload.board.divideEnabled = false;
+  await app.loadBoard(1);
+  const allRow = app.laneRows[0];
+  app.addItemToLane(allRow, allRow.lanes[2]);
+  assert.equal(app.itemModal.groupId, 1);
+  assert.equal(app.itemModal.statusId, 3);
+  assert.equal(app.itemModal.priority, 'Medium');
+
+  // Divide by status + Kanban priority → row gives status, lane gives priority.
+  state.payload.board.divideEnabled = true;
+  state.payload.board.divideBy = 'status';
+  state.payload.board.kanbanColumn = 'priority';
+  await app.loadBoard(1);
+  const statusRow = app.laneRows[1]; // Baking
+  app.addItemToLane(statusRow, statusRow.lanes[0]); // High priority lane
+  assert.equal(app.itemModal.groupId, 1, 'first group when the row is not a group');
+  assert.equal(app.itemModal.statusId, 2, 'status from the row');
+  assert.equal(app.itemModal.priority, 'High', 'priority from the lane');
+  app.addItemToLane(statusRow, statusRow.lanes[1]); // Medium
+  assert.equal(app.itemModal.statusId, 2);
+  assert.equal(app.itemModal.priority, 'Medium');
+
+  // Divide by priority + Kanban status → row gives priority, lane gives status.
+  state.payload.board.divideBy = 'priority';
+  state.payload.board.kanbanColumn = 'status';
+  await app.loadBoard(1);
+  const lowRow = app.laneRows[2]; // Low
+  app.addItemToLane(lowRow, lowRow.lanes[3]); // Delivered
+  assert.equal(app.itemModal.groupId, 1);
+  assert.equal(app.itemModal.statusId, 4, 'status from the lane');
+  assert.equal(app.itemModal.priority, 'Low', 'priority from the row');
+
+  // openEditItem populates fields and copies assigneeIds.
+  state.payload.board.divideBy = 'group';
+  state.payload.board.kanbanColumn = 'status';
+  await app.loadBoard(1);
+  const original = app.items[1]; // Beta Twists, Miles + Grace
+  app.openEditItem(original);
+  assert.equal(app.itemModal.open, true);
+  assert.equal(app.itemModal.mode, 'edit');
+  assert.equal(app.itemModal.itemId, 2);
+  assert.equal(app.itemModal.title, 'Beta Twists');
+  assert.equal(app.itemModal.quantity, '2 dozen');
+  assert.equal(app.itemModal.dueDate, '2027-02-01');
+  assert.equal(app.itemModal.statusId, 2);
+  assert.equal(app.itemModal.groupId, 1);
+  assert.equal(app.itemModal.priority, 'High');
+  assert.deepEqual(app.itemModal.assigneeIds, [2, 3]);
+  assert.notEqual(app.itemModal.assigneeIds, original.assigneeIds, 'assigneeIds are copied');
+  assert.equal(app.itemModal.description, 'herbs');
+  assert.equal(app.itemModal.error, '');
+  assert.equal(app.itemModal.saving, false);
+
+  // openEditItem also accepts an item id (helper robustness).
+  app.openEditItem(5);
+  assert.equal(app.itemModal.itemId, 5);
+  assert.equal(app.itemModal.title, 'Epsilon Scones');
+  app.openEditItem(9999);
+  assert.equal(app.itemModal.itemId, 5, 'unknown ids leave the modal untouched');
+
+  // toggleModalAssignee adds/removes preserving order and never duplicates.
+  app.openEditItem(original);
+  app.toggleModalAssignee(1);
+  assert.deepEqual(app.itemModal.assigneeIds, [2, 3, 1]);
+  app.toggleModalAssignee(2);
+  assert.deepEqual(app.itemModal.assigneeIds, [3, 1]);
+  app.toggleModalAssignee(3);
+  assert.deepEqual(app.itemModal.assigneeIds, [1]);
+  app.toggleModalAssignee(1);
+  assert.deepEqual(app.itemModal.assigneeIds, []);
+
+  // closeItemModal clears errors and closes.
+  app.itemModal.error = 'oops';
+  app.closeItemModal();
+  assert.equal(app.itemModal.open, false);
+  assert.equal(app.itemModal.error, '');
+
+  // Local validation: nothing is sent to the API.
+  const callsBefore = server.calls.length;
+  const rejects = async (setup, expectedPattern) => {
+    app.openNewItem();
+    setup(app.itemModal);
+    await app.saveItem();
+    assert.match(app.itemModal.error, expectedPattern);
+    assert.equal(app.itemModal.open, true, 'modal stays open on validation failure');
+    assert.equal(app.itemModal.saving, false);
+  };
+  await rejects((modal) => { modal.title = '   '; }, /Item name is required/);
+  await rejects((modal) => { modal.title = 'x'.repeat(141); }, /140 characters/);
+  await rejects((modal) => { modal.title = 'Ok'; modal.quantity = 'q'.repeat(61); }, /60 characters/);
+  await rejects((modal) => { modal.title = 'Ok'; modal.description = 'd'.repeat(2001); }, /2,000 characters/);
+  await rejects((modal) => { modal.title = 'Ok'; modal.dueDate = '2027-13-40'; }, /valid due date/);
+  await rejects((modal) => { modal.title = 'Ok'; modal.dueDate = '02/03/2027'; }, /valid due date/);
+  assert.equal(server.calls.length, callsBefore, 'validation failures never hit the API');
+
+  // Edit mode additionally requires a valid status and group.
+  app.openEditItem(app.items[0]);
+  app.itemModal.statusId = null;
+  await app.saveItem();
+  assert.match(app.itemModal.error, /choose a status/);
+  app.openEditItem(app.items[0]);
+  app.itemModal.groupId = null;
+  await app.saveItem();
+  assert.match(app.itemModal.error, /choose a group/);
+  assert.equal(server.calls.length, callsBefore);
+
+  // A modal that is saving cannot be dismissed or submitted again.
+  app.openEditItem(app.items[0]);
+  app.itemModal.saving = true;
+  app.closeItemModal();
+  assert.equal(app.itemModal.open, true, 'close is ignored while saving');
+  app.onEscape();
+  assert.equal(app.itemModal.open, true, 'Escape is ignored while saving');
+  const savingCalls = server.calls.length;
+  await app.saveItem();
+  assert.equal(server.calls.length, savingCalls, 'saveItem is a no-op while saving');
+  app.itemModal.saving = false;
+  app.closeItemModal();
+  assert.equal(app.itemModal.open, false);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Item create / edit flows                                                   */
+/* -------------------------------------------------------------------------- */
+
+test('saveItem: create appends + persists payload, edit replaces + appends when regrouped, errors set modal.error', async (t) => {
+  const state = { payload: board1Payload(), failCreate: null, failEdit: null, failBoards: false };
+  state.payloads = { 1: state.payload }; // alias so applyItemPatch (which edits state.payloads[1]) works
+  const routes = {
+    'GET /api/boards': () => {
+      if (state.failBoards) return fail(500, 'Board list unavailable');
+      return { boards: [{ id: 1, name: state.payload.board.name, icon: state.payload.board.icon, itemCount: state.payload.items.length, updatedAt: state.payload.board.updatedAt }] };
+    },
+    'GET /api/boards/1': () => structuredClone(state.payload),
+    'POST /api/boards/1/items': ({ body }) => {
+      if (state.failCreate) return fail(500, state.failCreate);
+      const people = (body.assigneeIds || []).map((id) => ({ ...person(id) }));
+      const max = Math.max(-1, ...state.payload.items.map((entry) => entry.position));
+      const item = makeItem(9, body.title, {
+        quantity: body.quantity,
+        dueDate: body.dueDate,
+        statusId: body.statusId,
+        groupId: body.groupId,
+        priority: body.priority,
+        assignees: [],
+        position: max + 1,
+        description: body.description,
+      });
+      item.assigneeIds = (body.assigneeIds || []).slice();
+      item.assignees = people;
+      state.payload.items.push(item);
+      state.payload.meta.itemCount = state.payload.items.length;
+      return created({ item: structuredClone(item) });
+    },
+    'PATCH /api/items/1': ({ body }) => {
+      if (state.failEdit) return fail(400, state.failEdit);
+      return applyItemPatch(state, 1, body);
+    },
+    'PATCH /api/items/2': ({ body }) => {
+      if (state.failEdit) return fail(400, state.failEdit);
+      return applyItemPatch(state, 2, body);
+    },
+  };
+  const { app, server } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  /* -------- create -------- */
+  app.openNewItem();
+  app.itemModal.title = '  New Item  ';
+  app.itemModal.quantity = ' 2 dozen ';
+  app.itemModal.dueDate = '2027-02-11';
+  app.itemModal.groupId = 2;
+  app.itemModal.statusId = 2;
+  app.itemModal.priority = 'High';
+  app.toggleModalAssignee(3);
+  app.toggleModalAssignee(1);
+  app.itemModal.description = '  Notes for the team  ';
+  await app.saveItem();
+
+  const createCall = server.calls.find((call) => call.method === 'POST' && call.url === '/api/boards/1/items');
+  assert.ok(createCall, 'POST /api/boards/1/items called');
+  assert.deepEqual(createCall.body, {
+    title: 'New Item',
+    quantity: '2 dozen',
+    dueDate: '2027-02-11',
+    priority: 'High',
+    assigneeIds: [3, 1],
+    description: 'Notes for the team',
+    statusId: 2,
+    groupId: 2,
+  });
+  assert.equal(app.items.length, 9);
+  const added = app.items[app.items.length - 1];
+  assert.equal(added.id, 9);
+  assert.equal(added.title, 'New Item');
+  assert.equal(added.position, 8, 'appended at the end (max position + 1)');
+  assert.deepEqual(added.assignees.map((entry) => entry.name), ['Grace Holloway', 'Ruby Lancaster']);
+  assert.equal(app.itemModal.open, false, 'modal closes on success');
+  assert.equal(app.itemModal.mode, 'create', 'modal state is reset');
+  assert.equal(app.itemModal.title, '');
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.message, 'Item added');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.boards[0].itemCount, 9, 'refreshBoards ran after create');
+  assert.equal(app.laneRows[1].lanes[1].count, 2, 'new Baking/Week 2 item shows in the lane (was 1)');
+
+  /* -------- edit with regroup → append -------- */
+  app.openEditItem(app.items[0]); // Alpha Buns: pos 0, High, Gathering, Ruby
+  assert.equal(app.itemModal.title, 'Alpha Buns');
+  app.itemModal.title = 'Alpha Buns Edited';
+  app.itemModal.statusId = 4;
+  app.itemModal.priority = 'Low';
+  app.toggleModalAssignee(3);
+  await app.saveItem();
+  const editCall = server.calls.find((call) => call.method === 'PATCH' && call.url === '/api/items/1');
+  assert.ok(editCall, 'PATCH /api/items/1 called');
+  assert.deepEqual(editCall.body, {
+    title: 'Alpha Buns Edited',
+    quantity: '2 dozen',
+    dueDate: '2027-02-03',
+    priority: 'Low',
+    assigneeIds: [1, 3],
+    description: 'maple glaze',
+    statusId: 4,
+    groupId: 1,
+  });
+  const edited = app.items.find((entry) => entry.id === 1);
+  assert.equal(edited.title, 'Alpha Buns Edited');
+  assert.equal(edited.statusId, 4);
+  assert.equal(edited.priority, 'Low');
+  assert.equal(edited.position, 9, 'backend appended because statusId/priority changed');
+  assert.deepEqual(edited.assignees.map((entry) => entry.name), ['Ruby Lancaster', 'Grace Holloway']);
+  assert.equal(app.items[app.items.length - 1].id, 1, 'items stay sorted by position after replace');
+  assert.equal(app.itemModal.open, false);
+  assert.equal(app.toast.message, 'Item updated');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.laneRows[0].lanes[3].items.some((item) => item.id === 1), true, 'item moved to Delivered lane in Week 1');
+
+  /* -------- API errors keep the modal open with the server message -------- */
+  state.failEdit = 'Title is already used by another item.';
+  app.openEditItem(app.items.find((entry) => entry.id === 2));
+  app.itemModal.title = 'Beta Twists Edited';
+  await app.saveItem();
+  assert.equal(app.itemModal.open, true);
+  assert.equal(app.itemModal.error, 'Title is already used by another item.');
+  assert.equal(app.itemModal.saving, false);
+  assert.equal(app.items.find((entry) => entry.id === 2).title, 'Beta Twists', 'local item unchanged on API error');
+  state.failEdit = null;
+
+  // Retrying after fixing the error succeeds.
+  await app.saveItem();
+  assert.equal(app.itemModal.open, false);
+  assert.equal(app.items.find((entry) => entry.id === 2).title, 'Beta Twists Edited');
+  assert.equal(app.toast.message, 'Item updated');
+
+  state.failCreate = 'Database is busy.';
+  app.openNewItem();
+  app.itemModal.title = 'Nope';
+  await app.saveItem();
+  assert.equal(app.itemModal.open, true);
+  assert.equal(app.itemModal.error, 'Database is busy.');
+  assert.equal(app.itemModal.saving, false);
+  assert.equal(app.items.length, 9, 'nothing appended on API error');
+  state.failCreate = null;
+
+  // A board-list refresh failure after a successful create must not turn the success into a modal error.
+  state.failBoards = true;
+  app.openNewItem();
+  app.itemModal.title = 'Still Created';
+  await app.saveItem();
+  assert.equal(app.itemModal.open, false);
+  assert.equal(app.toast.message, 'Item added');
+  assert.equal(app.items.some((item) => item.title === 'Still Created'), true);
+  assert.equal(state.failBoards, true);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Item delete flow + confirm guard                                           */
+/* -------------------------------------------------------------------------- */
+
+test('requestDeleteItem + runConfirmedAction: confirm copy, single DELETE, failure handling', async (t) => {
+  const state = { payload: board1Payload(), failDelete: null, delay: null };
+  const routes = {
+    'GET /api/boards': () => ({ boards: [{ id: 1, name: state.payload.board.name, icon: state.payload.board.icon, itemCount: state.payload.items.length, updatedAt: state.payload.board.updatedAt }] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+    'DELETE /api/items/2': async () => {
+      if (state.delay) await state.delay;
+      if (state.failDelete) return fail(500, state.failDelete);
+      state.payload.items = state.payload.items.filter((entry) => entry.id !== 2);
+      state.payload.meta.itemCount = state.payload.items.length;
+      return { ok: true };
+    },
+    'DELETE /api/items/3': async () => {
+      if (state.delay) await state.delay;
+      state.payload.items = state.payload.items.filter((entry) => entry.id !== 3);
+      state.payload.meta.itemCount = state.payload.items.length;
+      return { ok: true };
+    },
+  };
+  const { app, server } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  // The dialog opens on top of the edit modal.
+  app.openEditItem(app.items.find((entry) => entry.id === 2));
+  app.requestDeleteItem();
+  assert.equal(app.confirmDialog.open, true);
+  assert.equal(app.confirmDialog.type, 'delete-item');
+  assert.equal(app.confirmDialog.title, 'Delete item?');
+  assert.equal(app.confirmDialog.confirmLabel, 'Delete item');
+  assert.equal(app.confirmDialog.tone, 'danger');
+  assert.match(app.confirmDialog.message, /Beta Twists/);
+  assert.equal(app.itemModal.open, true, 'edit modal stays open behind the confirmation');
+  assert.equal(server.calls.filter((call) => call.method === 'DELETE').length, 0, 'nothing deleted before confirming');
+
+  // Cancel closes the dialog, clears the pending action and leaves the item alone.
+  app.closeConfirm();
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.confirmDialog.type, '');
+  await app.runConfirmedAction(); // stray call after cancel must not fire anything
+  assert.equal(server.calls.filter((call) => call.method === 'DELETE').length, 0);
+  assert.equal(app.items.length, 8);
+  app.closeItemModal();
+
+  // API failure: error toast, item and edit modal stay.
+  state.failDelete = 'Item is locked by another process.';
+  app.openEditItem(app.items.find((entry) => entry.id === 2));
+  app.requestDeleteItem();
+  await app.runConfirmedAction();
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Item is locked by another process.');
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.items.some((entry) => entry.id === 2), true);
+  assert.equal(app.itemModal.open, true, 'edit modal remains open so the user can retry');
+  state.failDelete = null;
+  app.closeItemModal();
+
+  // Success + double-click guard: two immediate calls produce exactly one DELETE.
+  app.openEditItem(app.items.find((entry) => entry.id === 3));
+  app.requestDeleteItem();
+  let release;
+  state.delay = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = app.runConfirmedAction();
+  const second = app.runConfirmedAction();
+  assert.equal(app.confirmDialog.open, false, 'confirm closes immediately on action');
+  assert.equal(app.confirmDialog.type, '', 'pending action type is cleared');
+  release();
+  await Promise.all([first, second]);
+  state.delay = null;
+  const deletesFor3 = server.calls.filter((call) => call.method === 'DELETE' && call.url === '/api/items/3');
+  assert.equal(deletesFor3.length, 1, 'double click deletes only once');
+  assert.equal(app.items.some((entry) => entry.id === 3), false);
+  assert.equal(app.items.length, 7);
+  assert.equal(app.itemModal.open, false, 'edit modal closes after delete');
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.toast.message, 'Item deleted');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.boards[0].itemCount, 7, 'boards refreshed after delete');
+});
+
+/* -------------------------------------------------------------------------- */
+/* Board management                                                           */
+/* -------------------------------------------------------------------------- */
+
+test('board create/edit/delete flows: validation, responses, guards and toasts', async (t) => {
+  const b1 = board1Payload();
+  const state = { payloads: { 1: b1 }, failPatch: null };
+  const listSummaries = () =>
+    Object.values(state.payloads).map((payload) => ({
+      id: payload.board.id,
+      name: payload.board.name,
+      icon: payload.board.icon,
+      itemCount: payload.items.length,
+      updatedAt: payload.board.updatedAt,
+    }));
+  const routes = {
+    'GET /api/boards': () => ({ boards: listSummaries() }),
+    'GET /api/boards/1': () => structuredClone(state.payloads[1]),
+    'GET /api/boards/2': () => structuredClone(state.payloads[2]),
+    'POST /api/boards': ({ body }) => {
+      const payload = newBoardPayload(2, body.name, body.icon || '📋');
+      state.payloads[2] = payload;
+      return created(structuredClone(payload));
+    },
+    'PATCH /api/boards/2': ({ body }) => {
+      if (state.failPatch) return fail(400, state.failPatch);
+      Object.assign(state.payloads[2].board, body);
+      state.payloads[2].board.updatedAt = '2027-01-14T09:00:00.000Z';
+      return structuredClone(state.payloads[2]);
+    },
+    'DELETE /api/boards/2': () => {
+      delete state.payloads[2];
+      return { ok: true, activeBoardId: 1 };
+    },
+  };
+  const { app, server, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+  assert.equal(app.boards.length, 1);
+
+  // Last-board guard: with one board, delete never opens the confirmation.
+  app.openEditBoard();
+  assert.equal(app.boardModal.open, true);
+  assert.equal(app.boardModal.mode, 'edit');
+  assert.equal(app.boardModal.name, 'ABC February Catering');
+  assert.equal(app.boardModal.icon, '🧁');
+  app.requestDeleteBoard();
+  assert.equal(app.confirmDialog.open, false, 'a single remaining board cannot be deleted');
+  assert.equal(app.boardModal.open, true, 'edit modal stays open when deletion is not allowed');
+  app.closeBoardModal();
+
+  // Create validation: empty and too-long names are rejected locally.
+  const postsBefore = server.calls.filter((call) => call.method === 'POST').length;
+  app.openCreateBoard();
+  assert.equal(app.openMenu, '');
+  assert.equal(app.boardModal.open, true);
+  assert.equal(app.boardModal.mode, 'create');
+  assert.equal(app.boardModal.name, '');
+  assert.equal(app.boardModal.icon, '📋');
+  await app.saveBoardModal();
+  assert.match(app.boardModal.error, /Board name is required/);
+  assert.equal(server.calls.filter((call) => call.method === 'POST').length, postsBefore);
+  app.boardModal.name = 'x'.repeat(81);
+  await app.saveBoardModal();
+  assert.match(app.boardModal.error, /80 characters/);
+  assert.equal(server.calls.filter((call) => call.method === 'POST').length, postsBefore);
+
+  // Create success: POST, refresh boards, switch to the new board in Kanban view, toast.
+  app.view = 'dashboard'; // board creation switches to Kanban
+  app.boardModal.name = '  E2E Launch  ';
+  app.boardModal.icon = '🚀';
+  await app.saveBoardModal();
+  const postCall = server.calls.find((call) => call.method === 'POST' && call.url === '/api/boards');
+  assert.deepEqual(postCall.body, { name: 'E2E Launch', icon: '🚀' });
+  assert.equal(app.board.id, 2);
+  assert.equal(app.board.name, 'E2E Launch');
+  assert.equal(app.board.icon, '🚀');
+  assert.equal(app.view, 'kanban', 'a new board opens in Kanban view');
+  assert.equal(app.items.length, 0);
+  assert.equal(app.boardModal.open, false);
+  assert.equal(app.toast.message, 'Board created');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.boards.length, 2);
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '2');
+  assert.deepEqual(app.laneRows.map((row) => row.label), ['Phase 1', 'Phase 2'], 'new board shows its two empty swimlanes');
+  assert.equal(app.laneRows.reduce((sum, row) => sum + row.lanes.length, 0), 10, 'new board shows all ten empty lanes');
+
+  // Edit validation + success (board + sidebar summary both updated).
+  app.openEditBoard();
+  assert.equal(app.boardModal.name, 'E2E Launch');
+  app.boardModal.name = '   ';
+  await app.saveBoardModal();
+  assert.match(app.boardModal.error, /Board name is required/);
+  app.boardModal.name = 'Renamed Launch';
+  app.boardModal.icon = '🎯';
+  await app.saveBoardModal();
+  const patchCall = server.calls.find((call) => call.method === 'PATCH' && call.url === '/api/boards/2');
+  assert.deepEqual(patchCall.body, { name: 'Renamed Launch', icon: '🎯' });
+  assert.equal(app.board.name, 'Renamed Launch');
+  assert.equal(app.board.icon, '🎯');
+  assert.equal(app.boardModal.open, false);
+  assert.equal(app.toast.message, 'Board updated');
+  assert.equal(app.boards.find((entry) => entry.id === 2).name, 'Renamed Launch');
+  assert.equal(app.boards.find((entry) => entry.id === 2).icon, '🎯');
+
+  // Edit API error → error in the modal, modal stays open, state unchanged.
+  state.failPatch = 'Board name is already taken.';
+  app.openEditBoard();
+  app.boardModal.name = 'Taken';
+  await app.saveBoardModal();
+  assert.equal(app.boardModal.open, true);
+  assert.equal(app.boardModal.error, 'Board name is already taken.');
+  assert.equal(app.boardModal.saving, false);
+  assert.equal(app.board.name, 'Renamed Launch');
+  assert.equal(app.toast.message, 'Board updated', 'no success toast on failure');
+  state.failPatch = null;
+  app.closeBoardModal();
+
+  // Delete success: delete-board confirm, DELETE, boards refresh, switch to activeBoardId, toast.
+  app.view = 'by-status';
+  app.openEditBoard();
+  app.requestDeleteBoard();
+  assert.equal(app.boardModal.open, false, 'board modal closes when the confirm opens');
+  assert.equal(app.confirmDialog.open, true);
+  assert.equal(app.confirmDialog.type, 'delete-board');
+  assert.equal(app.confirmDialog.title, 'Delete board?');
+  assert.equal(app.confirmDialog.confirmLabel, 'Delete board');
+  assert.equal(app.confirmDialog.tone, 'danger');
+  assert.match(app.confirmDialog.message, /Renamed Launch/);
+  await app.runConfirmedAction();
+  assert.equal(server.calls.filter((call) => call.method === 'DELETE' && call.url === '/api/boards/2').length, 1);
+  assert.equal(app.board.id, 1, 'switches to activeBoardId');
+  assert.equal(app.board.name, 'ABC February Catering');
+  assert.equal(app.items.length, 8);
+  assert.equal(app.boards.length, 1);
+  assert.equal(app.view, 'by-status', 'view is kept when the next board loads');
+  assert.equal(app.toast.message, 'Board deleted');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '1');
+  assert.equal(app.confirmDialog.open, false);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Invite                                                                     */
+/* -------------------------------------------------------------------------- */
+
+test('invite flow: local validation, payload, people update, errors', async (t) => {
+  const state = { payload: board1Payload(), failInvite: null };
+  const routes = {
+    'GET /api/boards': () => ({
+      boards: [{ id: 1, name: state.payload.board.name, icon: state.payload.board.icon, itemCount: state.payload.items.length, updatedAt: state.payload.board.updatedAt }],
+    }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+    'POST /api/people': ({ body }) => {
+      if (state.failInvite) return fail(400, state.failInvite);
+      const role = body.role ? body.role : 'Team member';
+      const id = Math.max(0, ...state.payload.people.map((entry) => entry.id)) + 1;
+      const parts = String(body.name).split(/\s+/).filter(Boolean);
+      const initials = ((parts[0] || '').charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : '')).toUpperCase();
+      const person = { id, name: body.name, role, initials, color: '#00c875', avatarUrl: null };
+      state.payload.people.push(person);
+      return created({ person: structuredClone(person) });
+    },
+  };
+  const { app, server } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  app.openMenu = 'board';
+  app.openInviteModal();
+  assert.equal(app.openMenu, '');
+  assert.equal(app.inviteModal.open, true);
+  assert.equal(app.inviteModal.name, '');
+  assert.equal(app.inviteModal.role, '');
+  assert.equal(app.inviteModal.error, '');
+
+  // Local validation: no request on blank / too-long names.
+  const postsBefore = server.calls.filter((call) => call.method === 'POST').length;
+  app.inviteModal.name = '   ';
+  await app.submitInvite();
+  assert.match(app.inviteModal.error, /Full name is required/);
+  assert.equal(app.inviteModal.open, true);
+  app.inviteModal.name = 'x'.repeat(81);
+  await app.submitInvite();
+  assert.match(app.inviteModal.error, /80 characters/);
+  app.inviteModal.name = 'Jamie Rivera';
+  app.inviteModal.role = 'r'.repeat(61);
+  await app.submitInvite();
+  assert.match(app.inviteModal.error, /60 characters/);
+  assert.equal(server.calls.filter((call) => call.method === 'POST').length, postsBefore);
+  app.inviteModal.role = '';
+
+  // Blank role is omitted so the API applies its "Team member" default.
+  await app.submitInvite();
+  let postCall = server.calls.filter((call) => call.method === 'POST' && call.url === '/api/people').at(-1);
+  assert.deepEqual(postCall.body, { name: 'Jamie Rivera' });
+  assert.equal(app.inviteModal.open, false);
+  assert.equal(app.toast.message, 'Teammate invited');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.people.length, 7);
+  assert.equal(app.people[6].name, 'Jamie Rivera');
+  assert.equal(app.people[6].role, 'Team member');
+  assert.equal(app.people[6].avatarUrl, null);
+
+  // A role is sent when provided.
+  app.openInviteModal();
+  app.inviteModal.name = '  Ana Baker  ';
+  app.inviteModal.role = '  QA baker ';
+  await app.submitInvite();
+  postCall = server.calls.filter((call) => call.method === 'POST' && call.url === '/api/people').at(-1);
+  assert.deepEqual(postCall.body, { name: 'Ana Baker', role: 'QA baker' });
+  assert.equal(app.people.length, 8);
+  assert.equal(app.inviteModal.open, false);
+
+  // API error keeps the modal open with the server's message and does not add a person.
+  state.failInvite = 'A teammate with that name already exists.';
+  app.openInviteModal();
+  app.inviteModal.name = 'Jamie Rivera';
+  await app.submitInvite();
+  assert.equal(app.inviteModal.open, true);
+  assert.equal(app.inviteModal.error, 'A teammate with that name already exists.');
+  assert.equal(app.inviteModal.saving, false);
+  assert.equal(app.people.length, 8);
+  state.failInvite = null;
+
+  // Backdrop/Escape close is ignored while a submit is in flight.
+  app.inviteModal.saving = true;
+  app.closeInviteModal();
+  assert.equal(app.inviteModal.open, true);
+  app.onEscape();
+  assert.equal(app.inviteModal.open, true);
+  app.inviteModal.saving = false;
+  app.closeInviteModal();
+  assert.equal(app.inviteModal.open, false);
+  assert.equal(app.inviteModal.error, '');
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings                                                                   */
+/* -------------------------------------------------------------------------- */
+
+test('settings: PATCH payloads, conflict handling, response re-sync, error revert, filters kept', async (t) => {
+  const state = { payload: board1Payload(), failPatch: null, patchDelay: null };
+  const conflictRule = (board) => board.divideEnabled && board.divideBy === board.kanbanColumn;
+  const routes = {
+    'GET /api/boards': () => ({ boards: [{ id: 1, name: state.payload.board.name, icon: state.payload.board.icon, itemCount: state.payload.items.length, updatedAt: state.payload.board.updatedAt }] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+    'PATCH /api/boards/1': async ({ body }) => {
+      if (state.patchDelay) await state.patchDelay;
+      if (state.failPatch) return fail(400, state.failPatch);
+      Object.assign(state.payload.board, body);
+      if (conflictRule(state.payload.board)) {
+        // Roll the server-side change back so the reload reflects the pre-PATCH state.
+        for (const key of Object.keys(body)) {
+          if (key === 'kanbanColumn') state.payload.board.kanbanColumn = 'status';
+          if (key === 'divideBy') state.payload.board.divideBy = 'group';
+          if (key === 'divideEnabled') state.payload.board.divideEnabled = true;
+        }
+        return fail(400, 'Divide by and Kanban column cannot use the same field.');
+      }
+      state.payload.board.updatedAt = '2027-01-14T09:00:00.000Z';
+      return structuredClone(state.payload);
+    },
+  };
+  const { app, server } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  // Filters/view/collapsed state that must survive every settings change.
+  app.view = 'by-date';
+  app.search = 'alpha';
+  app.filterStatusIds = [1];
+  app.collapsedRows = ['group-1'];
+  const patchCalls = () => server.calls.filter((call) => call.method === 'PATCH' && call.url === '/api/boards/1');
+
+  // Selecting the option that is already active is a no-op (no PATCH).
+  const before = patchCalls().length;
+  await app.setKanbanColumn('status');
+  assert.equal(patchCalls().length, before);
+  assert.equal(app.openMenu, '');
+
+  // Divide by Priority: plain PATCH; response re-syncs rows; filters/view kept.
+  app.openMenu = 'divide-by';
+  const okDivide = await app.setDivideBy('priority');
+  assert.equal(okDivide, true);
+  assert.equal(app.openMenu, '');
+  assert.deepEqual(patchCalls().at(-1).body, { divideBy: 'priority' });
+  assert.equal(app.board.divideBy, 'priority');
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['priority-High', 'priority-Medium', 'priority-Low']);
+  assert.equal(app.view, 'by-date');
+  assert.equal(app.search, 'alpha');
+  assert.deepEqual(app.filterStatusIds, [1]);
+  assert.deepEqual(app.collapsedRows, ['group-1']);
+  assert.equal(app.toast.show, false, 'settings changes do not toast on success');
+
+  // Setting divideBy to the Kanban column is ignored (and no PATCH is sent).
+  const countBeforeIgnore = patchCalls().length;
+  assert.equal(await app.setDivideBy('status'), false);
+  assert.equal(patchCalls().length, countBeforeIgnore, 'divideBy === kanbanColumn is ignored');
+
+  // Kanban Column → Priority while divideBy === 'priority' and enabled:
+  // the conflict is resolved in the SAME PATCH ({ kanbanColumn, divideBy: 'group' }).
+  app.openMenu = 'kanban-column';
+  await app.setKanbanColumn('priority');
+  assert.deepEqual(patchCalls().at(-1).body, { kanbanColumn: 'priority', divideBy: 'group' });
+  assert.equal(app.board.kanbanColumn, 'priority');
+  assert.equal(app.board.divideBy, 'group');
+  assert.deepEqual(app.laneColumns.map((column) => column.key), ['priority-High', 'priority-Medium', 'priority-Low']);
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['group-1', 'group-2']);
+  assert.equal(app.showPriorityOnCards, true);
+  assert.equal(app.view, 'by-date');
+  assert.equal(app.search, 'alpha');
+  assert.deepEqual(app.filterStatusIds, [1]);
+  assert.equal(app.boards[0].updatedAt, '2027-01-14T09:00:00.000Z', 'summary updated from the response');
+
+  // Now divideBy 'status' is allowed (kanbanColumn is priority).
+  await app.setDivideBy('status');
+  assert.deepEqual(patchCalls().at(-1).body, { divideBy: 'status' });
+  assert.equal(app.board.divideBy, 'status');
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['status-1', 'status-2', 'status-3', 'status-4', 'status-5']);
+
+  // Switching Kanban Column back to Status must move divideBy off Status in the same PATCH.
+  await app.setKanbanColumn('status');
+  assert.deepEqual(patchCalls().at(-1).body, { kanbanColumn: 'status', divideBy: 'group' });
+  assert.equal(app.board.kanbanColumn, 'status');
+  assert.equal(app.board.divideBy, 'group');
+  assert.equal(app.showPriorityOnCards, false);
+
+  // Toggle Divide by off → one 'none' row; the sidebar select is hidden in the UI.
+  await app.toggleDivideBy();
+  assert.deepEqual(patchCalls().at(-1).body, { divideEnabled: false });
+  assert.equal(app.board.divideEnabled, false);
+  assert.equal(app.laneRows.length, 1);
+  assert.equal(app.laneRows[0].key, 'all');
+
+  // Enabling while divideBy === kanbanColumn (a state the API allows only while
+  // divide is off, so it can only arrive from the server) must switch divideBy
+  // to 'group' in the same PATCH.
+  state.payload.board.divideEnabled = false;
+  state.payload.board.divideBy = 'status';
+  state.payload.board.kanbanColumn = 'status';
+  await app.loadBoard(1);
+  assert.equal(app.laneRows.length, 1);
+  app.search = 'alpha';
+  app.filterStatusIds = [1];
+  app.collapsedRows = ['group-1'];
+  await app.toggleDivideBy();
+  assert.deepEqual(patchCalls().at(-1).body, { divideEnabled: true, divideBy: 'group' });
+  assert.equal(app.board.divideEnabled, true);
+  assert.equal(app.board.divideBy, 'group');
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['group-1', 'group-2']);
+  assert.equal(app.view, 'by-date');
+  assert.equal(app.search, 'alpha');
+  assert.deepEqual(app.filterStatusIds, [1]);
+
+  // Toggling off then on without a conflict sends only { divideEnabled }.
+  await app.toggleDivideBy();
+  assert.deepEqual(patchCalls().at(-1).body, { divideEnabled: false });
+  await app.toggleDivideBy();
+  assert.deepEqual(patchCalls().at(-1).body, { divideEnabled: true });
+  assert.equal(app.board.divideEnabled, true);
+  assert.equal(app.board.divideBy, 'group');
+
+  // Server rejects a settings PATCH: toast the server message, re-fetch the
+  // board, revert to the server state, keep filters/view.
+  state.failPatch = 'Divide by and Kanban column cannot use the same field.';
+  const getCallsBefore = server.calls.filter((call) => call.method === 'GET' && call.url === '/api/boards/1').length;
+  const result = await app.setDivideBy('priority');
+  assert.equal(result, false);
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Divide by and Kanban column cannot use the same field.');
+  assert.equal(app.board.divideBy, 'group', 'state reverted to the server value');
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['group-1', 'group-2']);
+  assert.ok(server.calls.filter((call) => call.method === 'GET' && call.url === '/api/boards/1').length > getCallsBefore, 'board reloaded after the error');
+  assert.equal(app.view, 'by-date');
+  assert.equal(app.search, 'alpha');
+  assert.deepEqual(app.filterStatusIds, [1]);
+  assert.deepEqual(app.collapsedRows, ['group-1']);
+  state.failPatch = null;
+});
+
+/* -------------------------------------------------------------------------- */
+/* Drag & drop                                                                */
+/* -------------------------------------------------------------------------- */
+
+test('drag & drop: target computation for every lane/row combination, append semantics, no-ops', async (t) => {
+  const state = { payload: board1Payload(), failMove: null };
+  state.payloads = { 1: state.payload }; // alias so applyItemPatch (which edits state.payloads[1]) works
+  const routes = {
+    'GET /api/boards': () => ({ boards: [] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+  };
+  for (const item of state.payload.items) {
+    routes[`PATCH /api/items/${item.id}`] = ({ body }) => {
+      if (state.failMove) return fail(500, state.failMove);
+      return applyItemPatch(state, item.id, body);
+    };
+  }
+  const { app, server } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadBoard(1);
+  const reload = async (mutate) => {
+    mutate(state.payload);
+    await app.loadBoard(1);
+  };
+  const itemPatches = () => server.calls.filter((call) => call.method === 'PATCH' && call.url.startsWith('/api/items/'));
+  const rowByKey = (key) => app.laneRows.find((row) => row.key === key);
+
+  // --- dragstart / dragover / dragleave / dragend bookkeeping ---
+  const dt = fakeDataTransfer();
+  app.onDragStart({ dataTransfer: dt }, app.items[0]);
+  assert.equal(app.dragItemId, 1);
+  assert.equal(dt.effectAllowed, 'move');
+  assert.equal(dt.getData('text/plain'), '1');
+
+  const rows = app.laneRows;
+  app.onDragOverLane({ dataTransfer: dt }, rows[0], rows[0].lanes[0]);
+  assert.equal(app.dragOverKey, 'group-1::status-1');
+  // dragleave to a child of the same lane keeps the highlight.
+  const child = {};
+  app.onDragLeaveLane({ relatedTarget: child, currentTarget: { contains: (node) => node === child } }, rows[0], rows[0].lanes[0]);
+  assert.equal(app.dragOverKey, 'group-1::status-1');
+  // dragleave to something outside the lane clears it.
+  app.onDragLeaveLane({ relatedTarget: {}, currentTarget: { contains: () => false } }, rows[0], rows[0].lanes[0]);
+  assert.equal(app.dragOverKey, '');
+  // A dragleave for a lane that no longer owns the highlight is ignored.
+  app.onDragOverLane({ dataTransfer: dt }, rows[0], rows[0].lanes[2]);
+  app.onDragLeaveLane({ relatedTarget: null, currentTarget: { contains: () => false } }, rows[0], rows[0].lanes[0]);
+  assert.equal(app.dragOverKey, 'group-1::status-3');
+  app.onDragEnd();
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+
+  // --- status lane move: only statusId changes, no position sent → backend appends ---
+  app.onDragStart({ dataTransfer: dt }, app.items[0]); // Alpha: status 1 → 4
+  const row1 = rowByKey('group-1');
+  const delivered = row1.lanes[3];
+  await app.onDropLane({ dataTransfer: dt }, row1, delivered);
+  assert.deepEqual(itemPatches().at(-1).body, { statusId: 4 });
+  assert.equal('position' in itemPatches().at(-1).body, false, 'no position is sent so the API appends');
+  assert.equal('groupId' in itemPatches().at(-1).body, false);
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  let moved = app.items.find((entry) => entry.id === 1);
+  assert.equal(moved.statusId, 4);
+  assert.equal(moved.position, 8, 'item appended at the end of the board order');
+  assert.equal(app.items[app.items.length - 1].id, 1);
+  assert.equal(rowByKey('group-1').lanes[3].items.some((entry) => entry.id === 1), true);
+  assert.equal(rowByKey('group-1').lanes[0].items.some((entry) => entry.id === 1), false);
+
+  // --- dropping onto the lane the item already lives in is a no-op ---
+  const patchesBeforeNoop = itemPatches().length;
+  app.onDragStart({ dataTransfer: dt }, moved);
+  const row1b = rowByKey('group-1');
+  await app.onDropLane({ dataTransfer: dt }, row1b, row1b.lanes[3]);
+  assert.equal(itemPatches().length, patchesBeforeNoop, 'no PATCH when nothing changes');
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+
+  // --- multi-field move: group-2 → group-1 AND Packing → Baking on item 8 (Theta) ---
+  app.onDragStart({ dataTransfer: dt }, app.items.find((entry) => entry.id === 8));
+  const row1c = rowByKey('group-1');
+  await app.onDropLane({ dataTransfer: dt }, row1c, row1c.lanes[1]); // Baking lane
+  assert.deepEqual(itemPatches().at(-1).body, { groupId: 1, statusId: 2 });
+  assert.equal(app.items.find((entry) => entry.id === 8).position, 9);
+  assert.equal(app.items.find((entry) => entry.id === 8).groupId, 1);
+
+  // --- dataTransfer fallback when dragItemId was not captured ---
+  app.dragItemId = null;
+  const row1f = rowByKey('group-1');
+  const fallbackEvent = { dataTransfer: { getData: (type) => (type === 'text/plain' ? '4' : '') } };
+  await app.onDropLane(fallbackEvent, row1f, row1f.lanes[1]); // Delta (Packing → Baking, same week)
+  assert.deepEqual(itemPatches().at(-1).body, { statusId: 2 });
+
+  // --- divide by status + Kanban priority: row status + lane priority ---
+  await reload((payload) => {
+    payload.board.divideBy = 'status';
+    payload.board.kanbanColumn = 'priority';
+  });
+  app.onDragStart({ dataTransfer: dt }, app.items.find((entry) => entry.id === 2)); // Beta: status 2, High
+  const status2 = rowByKey('status-2');
+  assert.equal(status2.label, 'Baking');
+  await app.onDropLane({ dataTransfer: dt }, status2, status2.lanes[2]); // Low priority lane
+  assert.deepEqual(itemPatches().at(-1).body, { priority: 'Low' }, 'status already Baking → only priority changes');
+  let beta = app.items.find((entry) => entry.id === 2);
+  assert.equal(beta.priority, 'Low');
+  assert.equal(beta.statusId, 2);
+  assert.equal(beta.groupId, 1, 'group untouched when the row is not group-based');
+
+  // Status row change + same priority lane → only statusId.
+  app.onDragStart({ dataTransfer: dt }, beta);
+  const status3 = rowByKey('status-3');
+  await app.onDropLane({ dataTransfer: dt }, status3, status3.lanes[2]); // Low lane
+  assert.deepEqual(itemPatches().at(-1).body, { statusId: 3 });
+  beta = app.items.find((entry) => entry.id === 2);
+  assert.equal(beta.statusId, 3);
+  assert.equal(beta.priority, 'Low');
+
+  // --- divide by priority + Kanban status: row priority + lane status ---
+  await reload((payload) => {
+    payload.board.divideBy = 'priority';
+    payload.board.kanbanColumn = 'status';
+  });
+  // Gamma: Baking (status 2), Medium priority → drop on Low row, Baking lane: only priority changes.
+  app.onDragStart({ dataTransfer: dt }, app.items.find((entry) => entry.id === 3));
+  const lowRow = rowByKey('priority-Low');
+  await app.onDropLane({ dataTransfer: dt }, lowRow, lowRow.lanes[1]); // Baking lane
+  assert.deepEqual(itemPatches().at(-1).body, { priority: 'Low' });
+  let gamma = app.items.find((entry) => entry.id === 3);
+  assert.equal(gamma.priority, 'Low');
+  assert.equal(gamma.statusId, 2, 'status already Baking');
+  assert.equal(gamma.groupId, 1);
+  // Same Low row, Packing lane → only statusId changes.
+  app.onDragStart({ dataTransfer: dt }, gamma);
+  const lowRow2 = rowByKey('priority-Low');
+  await app.onDropLane({ dataTransfer: dt }, lowRow2, lowRow2.lanes[2]); // Packing
+  assert.deepEqual(itemPatches().at(-1).body, { statusId: 3 });
+  gamma = app.items.find((entry) => entry.id === 3);
+  assert.equal(gamma.priority, 'Low');
+  assert.equal(gamma.statusId, 3);
+
+  // --- divide disabled: single 'all' row; only the lane field changes ---
+  await reload((payload) => {
+    payload.board.divideEnabled = false;
+    payload.board.divideBy = 'group';
+    payload.board.kanbanColumn = 'status';
+  });
+  const allRow = rowByKey('all');
+  app.onDragStart({ dataTransfer: dt }, app.items.find((entry) => entry.id === 5)); // Epsilon: Delivered, group 1
+  await app.onDropLane({ dataTransfer: dt }, allRow, allRow.lanes[0]); // Gathering
+  assert.deepEqual(itemPatches().at(-1).body, { statusId: 1 });
+  assert.equal(app.items.find((entry) => entry.id === 5).groupId, 1, 'group does not change when divide is off');
+  assert.equal(app.items.find((entry) => entry.id === 5).priority, 'Low', 'priority does not change when divide is off');
+
+  // --- API error: error toast, board reloaded, item stays in its server lane, drag state cleared ---
+  await reload((payload) => {
+    payload.board.divideEnabled = true;
+  });
+  state.failMove = 'Move rejected by the server.';
+  app.onDragStart({ dataTransfer: dt }, app.items.find((entry) => entry.id === 6)); // Zeta: group 2, Gathering
+  app.dragOverKey = 'group-1::status-4';
+  const getsBefore = server.calls.filter((call) => call.method === 'GET' && call.url === '/api/boards/1').length;
+  const group1 = rowByKey('group-1');
+  await app.onDropLane({ dataTransfer: dt }, group1, group1.lanes[3]); // Delivered
+  assert.deepEqual(itemPatches().at(-1).body, { groupId: 1, statusId: 4 });
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Move rejected by the server.');
+  assert.ok(server.calls.filter((call) => call.method === 'GET' && call.url === '/api/boards/1').length > getsBefore, 'board reloaded after a failed move');
+  const zeta = app.items.find((entry) => entry.id === 6);
+  assert.equal(zeta.groupId, 2, 'failed move is not applied locally');
+  assert.equal(zeta.statusId, 1);
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  state.failMove = null;
+});
+
+/* -------------------------------------------------------------------------- */
+/* Escape, menus, sidebar                                                    */
+/* -------------------------------------------------------------------------- */
+
+test('onEscape closes popover → confirm → item modal → board modal → invite → mobile sidebar', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' }, windowWidth: 390 });
+  await app.loadApp();
+  app.sidebarOpen = true;
+
+  app.openMenu = 'board';
+  app.confirmDialog = { open: true, type: 'delete-item', title: 't', message: 'm', confirmLabel: 'Delete item', tone: 'danger' };
+  app.itemModal.open = true;
+  app.boardModal.open = true;
+  app.inviteModal.open = true;
+
+  app.onEscape();
+  assert.equal(app.openMenu, '', 'popover closes first');
+  assert.equal(app.confirmDialog.open, true, 'only the topmost layer closes');
+  app.onEscape();
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.confirmDialog.type, '');
+  assert.equal(app.itemModal.open, true);
+  app.onEscape();
+  assert.equal(app.itemModal.open, false);
+  assert.equal(app.boardModal.open, true);
+  app.onEscape();
+  assert.equal(app.boardModal.open, false);
+  assert.equal(app.inviteModal.open, true);
+  app.onEscape();
+  assert.equal(app.inviteModal.open, false);
+  assert.equal(app.sidebarOpen, true, 'sidebar closes last');
+  app.onEscape();
+  assert.equal(app.sidebarOpen, false, 'on phones a final Escape closes the drawer');
+  assert.equal(store.storage.getItem('boardly.sidebarOpen'), '0');
+
+  // Nothing open → Escape does nothing harmful.
+  app.onEscape();
+  assert.equal(app.sidebarOpen, false);
+});
+
+test('Escape on desktop never closes the sidebar; saving modals resist Escape', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+  assert.equal(app.sidebarOpen, true);
+
+  app.openMenu = 'sort';
+  app.onEscape();
+  assert.equal(app.openMenu, '');
+  assert.equal(app.sidebarOpen, true);
+
+  app.itemModal.open = true;
+  app.itemModal.saving = true;
+  app.onEscape();
+  assert.equal(app.itemModal.open, true);
+  app.itemModal.saving = false;
+  app.onEscape();
+  assert.equal(app.itemModal.open, false);
+
+  app.boardModal.open = true;
+  app.boardModal.saving = true;
+  app.onEscape();
+  assert.equal(app.boardModal.open, true);
+  app.boardModal.saving = false;
+  app.onEscape();
+  assert.equal(app.boardModal.open, false);
+
+  app.inviteModal.open = true;
+  app.inviteModal.saving = true;
+  app.onEscape();
+  assert.equal(app.inviteModal.open, true);
+  app.inviteModal.saving = false;
+  app.onEscape();
+  assert.equal(app.inviteModal.open, false);
+  assert.equal(app.sidebarOpen, true, 'desktop sidebar stays open');
+});
+
+test('sidebar persistence, menu helpers, setView, closeMenus(event) and toggleRow', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  // Sidebar toggles persist immediately.
+  app.toggleSidebar();
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(store.storage.getItem('boardly.sidebarOpen'), '0');
+  app.toggleSidebar();
+  assert.equal(app.sidebarOpen, true);
+  assert.equal(store.storage.getItem('boardly.sidebarOpen'), '1');
+  app.closeSidebar();
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(store.storage.getItem('boardly.sidebarOpen'), '0');
+
+  // toggleMenu toggles a single open menu name.
+  app.toggleMenu('person');
+  assert.equal(app.openMenu, 'person');
+  app.toggleMenu('filter');
+  assert.equal(app.openMenu, 'filter');
+  app.toggleMenu('filter');
+  assert.equal(app.openMenu, '');
+  app.toggleMenu('board');
+  app.closeMenus();
+  assert.equal(app.openMenu, '');
+
+  // closeMenus(event): sibling click.outside handlers must not close a menu
+  // when the click happened on a trigger or inside a popover/menu widget.
+  app.openMenu = 'person';
+  const insideEvent = { target: { closest: (selector) => (selector.includes('.toolbar-menu-wrap') ? {} : null) } };
+  app.closeMenus(insideEvent);
+  assert.equal(app.openMenu, 'person', 'click inside a menu widget keeps the menu open');
+  const outsideEvent = { target: { closest: () => null } };
+  app.closeMenus(outsideEvent);
+  assert.equal(app.openMenu, '', 'a real outside click closes the menu');
+  app.openMenu = 'board';
+  app.closeMenus({ target: {} });
+  assert.equal(app.openMenu, '', 'events without closest() fall back to closing');
+
+  // setView: valid views switch and close menus; unknown falls back to kanban.
+  app.openMenu = 'sort';
+  app.setView('main');
+  assert.equal(app.view, 'main');
+  assert.equal(app.openMenu, '');
+  app.openMenu = 'board';
+  app.setView('nope');
+  assert.equal(app.view, 'kanban');
+  assert.equal(app.openMenu, '');
+  for (const view of ['main', 'dashboard', 'by-status', 'by-date', 'kanban']) {
+    app.setView(view);
+    assert.equal(app.view, view);
+  }
+
+  // toggleRow (swimlane collapse state).
+  app.toggleRow('group-1');
+  assert.deepEqual(app.collapsedRows, ['group-1']);
+  app.toggleRow('group-1');
+  assert.deepEqual(app.collapsedRows, []);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Toast, CSV, share                                                          */
+/* -------------------------------------------------------------------------- */
+
+test('toast: tone/message, auto-hide after 2600ms, dismissToast', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const app = createAppData();
+  assert.deepEqual(app.toast, { show: false, message: '', tone: 'success' });
+
+  app.showToast('Saved');
+  assert.deepEqual(app.toast, { show: true, message: 'Saved', tone: 'success' });
+  t.mock.timers.tick(2599);
+  assert.equal(app.toast.show, true, 'still visible just before 2600ms');
+  t.mock.timers.tick(1);
+  assert.equal(app.toast.show, false, 'auto-hides after ~2600ms');
+
+  app.showToast('Something failed', 'error');
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Something failed');
+  app.dismissToast();
+  assert.equal(app.toast.show, false);
+  app.dismissToast(); // safe when already hidden
+  assert.equal(app.toast.show, false);
+});
+
+test('exportCsv: filename, headers, filtering, date/name formatting and escaped cells', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app, server } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+
+  // Minimal browser shims for Blob download.
+  const downloads = [];
+  const previousBlob = Object.getOwnPropertyDescriptor(globalThis, 'Blob');
+  const previousCreate = URL.createObjectURL;
+  const previousRevoke = URL.revokeObjectURL;
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  class FakeBlob {
+    constructor(parts, options = {}) {
+      this.parts = parts;
+      this.type = options.type || '';
+    }
+  }
+  Object.defineProperty(globalThis, 'Blob', { value: FakeBlob, configurable: true, writable: true });
+  URL.createObjectURL = (blob) => {
+    downloads.push({ blob, href: 'blob:fake' });
+    return 'blob:fake';
+  };
+  URL.revokeObjectURL = () => {};
+  Object.defineProperty(globalThis, 'document', {
+    value: {
+      body: { appendChild() {} },
+      createElement(tag) {
+        return {
+          tagName: tag,
+          style: {},
+          href: '',
+          download: '',
+          rel: '',
+          click() {
+            downloads[downloads.length - 1].download = this.download;
+            downloads[downloads.length - 1].clicked = true;
+          },
+          remove() {},
+        };
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+  t.after(() => {
+    if (previousBlob) Object.defineProperty(globalThis, 'Blob', previousBlob);
+    else delete globalThis.Blob;
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else delete globalThis.document;
+    URL.createObjectURL = previousCreate;
+    URL.revokeObjectURL = previousRevoke;
+  });
+
+  // Filter to a single item: CSV only exports filteredItems.
+  app.openMenu = 'more';
+  app.search = 'beta';
+  app.exportCsv();
+  assert.equal(app.openMenu, '', 'export closes menus');
+  assert.equal(app.toast.message, 'CSV exported');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].clicked, true);
+  assert.equal(downloads[0].download, 'ABC February Catering.csv');
+  assert.match(downloads[0].blob.type, /^text\/csv/);
+  assert.equal(
+    downloads[0].blob.parts[0],
+    'Item,Quantity,Due date,Status,Priority,Group,Assignees\r\n' +
+      'Beta Twists,2 dozen,"Feb 1, 2027",Baking,High,Feb Week 1,"Miles Whitaker, Grace Holloway"\r\n',
+  );
+
+  // Unfiltered: header + one row per filtered item, in sort order.
+  app.search = '';
+  app.setSort('title-asc');
+  app.exportCsv();
+  const lines = downloads[1].blob.parts[0].split('\r\n');
+  assert.equal(lines[0], 'Item,Quantity,Due date,Status,Priority,Group,Assignees');
+  assert.equal(lines.length, 10, 'header + 8 rows + trailing empty line');
+  assert.equal(lines[1], 'Alpha Buns,2 dozen,"Feb 3, 2027",Gathering ingredients,High,Feb Week 1,Ruby Lancaster');
+  assert.equal(lines[2], 'Beta Twists,2 dozen,"Feb 1, 2027",Baking,High,Feb Week 1,"Miles Whitaker, Grace Holloway"');
+  assert.equal(lines[3], 'Delta Danishes,3 dozen,"Feb 3, 2027",Packing,Medium,Feb Week 1,Ruby Lancaster');
+  assert.equal(lines[4], 'Epsilon Scones,5 dozen,"Feb 5, 2027",Delivered,Low,Feb Week 1,"Grace Holloway, Finn Wallace"');
+  assert.equal(lines[5], 'Eta Muffins,3 dozen,"Feb 9, 2027",Baking,Low,Feb Week 2,Grace Holloway');
+  assert.equal(lines[6], 'Gamma Donuts,5 dozen,,Baking,Medium,Feb Week 1,"Miles Whitaker, Nora Winslow"');
+  assert.equal(lines[7], 'Theta Rye,12 mini,"Feb 9, 2027",Packing,Medium,Feb Week 2,Nora Winslow');
+  assert.equal(lines[8], 'Zeta Loaves,4 dozen,"Feb 8, 2027",Gathering ingredients,Medium,Feb Week 2,Ruby Lancaster');
+  assert.equal(lines[9], '', 'file ends with CRLF');
+
+  // Cells containing commas/quotes are quoted and quotes doubled.
+  app.clearFilters();
+  app.setSort('default');
+  app.items = app.items.map((item) => (item.id === 1 ? { ...item, title: 'Alpha, "Buns"', description: '' } : item));
+  app.search = 'alpha';
+  app.exportCsv();
+  assert.equal(
+    downloads[2].blob.parts[0].split('\r\n')[1],
+    '"Alpha, ""Buns""",2 dozen,"Feb 3, 2027",Gathering ingredients,High,Feb Week 1,Ruby Lancaster',
+  );
+
+  // An empty result set still downloads a header-only CSV.
+  app.search = 'nothing-at-all';
+  app.exportCsv();
+  assert.equal(downloads[3].blob.parts[0], 'Item,Quantity,Due date,Status,Priority,Group,Assignees\r\n');
+
+  // Filenames strip characters filesystems reject but keep the board name readable.
+  app.search = '';
+  app.board = { ...app.board, name: 'Q1/Q2: Plan' };
+  app.exportCsv();
+  assert.equal(downloads[4].download, 'Q1-Q2- Plan.csv');
+  assert.equal(server.calls.filter((call) => call.method === 'POST').length, 0, 'export never writes to the API');
+});
+
+test('shareBoard copies the current URL, tolerates clipboard failure and toasts', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload() });
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' }, windowWidth: 1280, href: 'http://127.0.0.1:3000/?board=1' });
+  await app.loadApp();
+
+  const copied = [];
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: async (text) => { copied.push(text); } } },
+    configurable: true,
+    writable: true,
+  });
+  t.after(() => {
+    if (previousNavigator) Object.defineProperty(globalThis, 'navigator', previousNavigator);
+  });
+
+  app.openMenu = 'more';
+  await app.shareBoard();
+  assert.deepEqual(copied, ['http://127.0.0.1:3000/?board=1']);
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.message, 'Board link copied');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.openMenu, '', 'share closes menus');
+
+  // Clipboard rejection + no legacy document → silent fallback, toast still shown.
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { clipboard: { writeText: async () => { throw new Error('denied'); } } },
+    configurable: true,
+    writable: true,
+  });
+  app.dismissToast();
+  await app.shareBoard();
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.message, 'Board link copied');
+});
+
+/* -------------------------------------------------------------------------- */
+/* Reset                                                                      */
+/* -------------------------------------------------------------------------- */
+
+test('reset flow: POST /api/reset, land on board 1, clear view/filters/sort, keep sidebar, failure handling', async (t) => {
+  const b1 = board1Payload();
+  const b2 = board2Payload();
+  const state = { payloads: { 1: b1, 2: b2 }, failReset: null };
+  let resetCount = 0;
+  const routes = {
+    'GET /api/boards': () => ({
+      boards: Object.values(state.payloads).map((payload) => ({
+        id: payload.board.id,
+        name: payload.board.name,
+        icon: payload.board.icon,
+        itemCount: payload.items.length,
+        updatedAt: payload.board.updatedAt,
+      })),
+    }),
+    'GET /api/boards/1': () => structuredClone(state.payloads[1]),
+    'GET /api/boards/2': () => structuredClone(state.payloads[2]),
+    'POST /api/reset': () => {
+      if (state.failReset) return fail(500, state.failReset);
+      state.payloads = { 1: board1Payload(), 2: board2Payload() };
+      resetCount += 1;
+      return { ok: true };
+    },
+  };
+  const { app, server, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '2' }, windowWidth: 1280 });
+  await app.loadApp();
+  assert.equal(app.board.id, 2);
+
+  // Put the UI in a non-default state.
+  app.openMenu = 'more';
+  app.askReset();
+  assert.equal(app.openMenu, '');
+  assert.equal(app.confirmDialog.open, true);
+  assert.equal(app.confirmDialog.type, 'reset-data');
+  assert.equal(app.confirmDialog.tone, 'danger');
+  assert.equal(app.confirmDialog.confirmLabel, 'Reset data');
+  app.closeConfirm();
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.confirmDialog.type, '');
+
+  app.view = 'by-status';
+  app.search = 'sprint';
+  app.selectedPersonIds = [3];
+  app.filterStatusIds = [6];
+  app.filterPriorityValues = ['High'];
+  app.filterGroupIds = [3];
+  app.sortBy = 'title-desc';
+  app.collapsedRows = ['group-3'];
+  app.openMenu = 'more';
+  app.itemModal.open = true;
+
+  // Failure: error toast, nothing else changes (no reload).
+  state.failReset = 'Reset is temporarily unavailable.';
+  app.askReset();
+  const viewBefore = app.view;
+  await app.runConfirmedAction();
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Reset is temporarily unavailable.');
+  assert.equal(resetCount, 0);
+  assert.equal(app.view, viewBefore);
+  assert.equal(app.search, 'sprint');
+  assert.equal(app.confirmDialog.open, false);
+  state.failReset = null;
+
+  // Success.
+  app.itemModal.open = true;
+  app.openMenu = 'more';
+  app.askReset();
+  await app.runConfirmedAction();
+  assert.equal(resetCount, 1);
+  assert.equal(server.calls.filter((call) => call.method === 'POST' && call.url === '/api/reset').length, 2, 'first POST failed, second succeeded');
+  assert.equal(app.board.id, 1, 'reset clears the stored board id and lands on ABC February Catering');
+  assert.equal(app.board.name, 'ABC February Catering');
+  assert.equal(app.view, 'kanban');
+  assert.equal(app.search, '');
+  assert.deepEqual(app.selectedPersonIds, []);
+  assert.deepEqual(app.filterStatusIds, []);
+  assert.deepEqual(app.filterPriorityValues, []);
+  assert.deepEqual(app.filterGroupIds, []);
+  assert.equal(app.sortBy, 'default');
+  assert.deepEqual(app.collapsedRows, []);
+  assert.equal(app.openMenu, '');
+  assert.equal(app.itemModal.open, false);
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.items.length, 8, 'seeded board 1 data restored');
+  assert.equal(app.people.length, 6);
+  assert.equal(app.toast.message, 'Demo data restored');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '1');
+  assert.equal(app.sidebarOpen, true, 'sidebar preference is kept');
+});
+
+/* -------------------------------------------------------------------------- */
+/* Misc getters / constants                                                   */
+/* -------------------------------------------------------------------------- */
+
+test('constants and getters exposed to markup: boardIcons, sortOptions, options and labels', async (t) => {
+  const state = { payload: board1Payload() };
+  const routes = {
+    'GET /api/boards': () => ({ boards: [] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+  };
+  const { app } = boot(t, routes);
+  await app.loadBoard(1);
+
+  assert.equal(Array.isArray(app.boardIcons), true);
+  assert.equal(app.boardIcons.length, 10);
+  assert.deepEqual(app.boardIcons.slice(0, 3), ['🧁', '🚀', '📋']);
+  assert.equal(new Set(app.boardIcons).size, 10, 'icons are unique (usable as x-for keys)');
+  assert.deepEqual(app.sortOptions, [
+    { value: 'default', label: 'Default' },
+    { value: 'title-asc', label: 'Name A–Z' },
+    { value: 'title-desc', label: 'Name Z–A' },
+    { value: 'due-asc', label: 'Due date (earliest)' },
+    { value: 'due-desc', label: 'Due date (latest)' },
+    { value: 'priority-desc', label: 'Priority (high first)' },
+  ]);
+  assert.deepEqual(app.kanbanColumnOptions, [
+    { value: 'status', label: 'Status', color: '#00c875' },
+    { value: 'priority', label: 'Priority', color: '#fdab3d' },
+  ]);
+  assert.equal(app.kanbanColumnLabel, 'Status');
+  assert.equal(app.divideLabel, 'Group');
+  assert.deepEqual(app.divideOptions, [
+    { value: 'group', label: 'Group', color: '#ffcb00', disabled: false },
+    { value: 'status', label: 'Status', color: '#00c875', disabled: true },
+    { value: 'priority', label: 'Priority', color: '#fdab3d', disabled: false },
+  ]);
+
+  // The divide option equal to the Kanban column is disabled.
+  state.payload.board.kanbanColumn = 'priority';
+  await app.loadBoard(1);
+  assert.equal(app.kanbanColumnLabel, 'Priority');
+  assert.deepEqual(app.divideOptions.map((option) => [option.value, option.disabled]), [
+    ['group', false],
+    ['status', false],
+    ['priority', true],
+  ]);
+
+  state.payload.board.kanbanColumn = 'status';
+  state.payload.board.divideBy = 'status';
+  await app.loadBoard(1);
+  assert.equal(app.divideLabel, 'Status');
+  assert.deepEqual(app.divideOptions.map((option) => [option.value, option.disabled]), [
+    ['group', false],
+    ['status', true],
+    ['priority', false],
+  ]);
+
+  state.payload.board.divideBy = 'priority';
+  await app.loadBoard(1);
+  assert.equal(app.divideLabel, 'Priority');
+  assert.deepEqual(app.divideOptions.map((option) => [option.value, option.disabled]), [
+    ['group', false],
+    ['status', true],
+    ['priority', false],
+  ]);
+
+  // Exposed state fields start with the exact contract defaults.
+  const fresh = createAppData();
+  assert.equal(fresh.loading, true);
+  assert.equal(fresh.loadError, '');
+  assert.deepEqual(fresh.boards, []);
+  assert.equal(fresh.board, null);
+  assert.equal(fresh.view, 'kanban');
+  assert.equal(fresh.search, '');
+  assert.equal(fresh.sortBy, 'default');
+  assert.equal(fresh.openMenu, '');
+  assert.equal(fresh.sidebarOpen, true);
+  assert.deepEqual(fresh.collapsedRows, []);
+  assert.equal(fresh.dragItemId, null);
+  assert.equal(fresh.dragOverKey, '');
+  assert.deepEqual(fresh.toast, { show: false, message: '', tone: 'success' });
+  assert.equal(fresh.itemModal.open, false);
+  assert.equal(fresh.itemModal.mode, 'create');
+  assert.equal(fresh.itemModal.itemId, null);
+  assert.equal(fresh.itemModal.priority, 'Medium');
+  assert.deepEqual(fresh.itemModal.assigneeIds, []);
+  assert.equal(fresh.itemModal.saving, false);
+  assert.equal(fresh.boardModal.open, false);
+  assert.equal(fresh.boardModal.mode, 'create');
+  assert.equal(fresh.boardModal.icon, '📋');
+  assert.equal(fresh.inviteModal.open, false);
+  assert.deepEqual(fresh.confirmDialog, { open: false, type: '', title: '', message: '', confirmLabel: 'Confirm', tone: 'danger' });
+});

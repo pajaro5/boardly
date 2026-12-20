@@ -1,0 +1,7 @@
+# pnpm 11 build-script approvals (see https://pnpm.io/settings/build).
+# better-sqlite3 ships a native binding; esbuild's postinstall verifies its binary.
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+  # Only used by Tailwind's optional watch mode; not needed for this project.
+  '@parcel/watcher': false

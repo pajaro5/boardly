@@ -1,0 +1,156 @@
+# Boardly
+
+Una app sencilla de **Kanban para gestionar proyectos**, con el look & feel de la vista Kanban de **monday.com** y el tablero de referencia *ABC February Catering*.
+
+**Stack:** Node.js + Express · SQLite (better-sqlite3) · Tailwind CSS v4 · Alpine.js · esbuild.
+Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y JS están vendoreados en el proyecto.
+
+![Vista Kanban de Boardly](screenshots/01-kanban-1600.png)
+
+## Lo que puedes hacer
+
+- **Tablero Kanban agrupado** como en la referencia: grupos *Feb Week 1* / *Feb Week 2* con barra de distribución de colores, y carriles de estado *Gathering ingredients*, *Baking*, *Packing*, *Delivered*, *Stuck*.
+- **Arrastrar y soltar** tarjetas entre carriles y grupos para cambiar su estado, grupo o prioridad. Los cambios se guardan en SQLite al instante.
+- **Crear, editar y eliminar items**: nombre, grupo, estado, prioridad, cantidad, fecha de entrega, responsables y notas. También puedes añadir un item desde el botón **+ Add item** de cada carril (se precarga el grupo/estado/prioridad de ese carril).
+- **Vistas**: *Main Table*, *Dashboard*, *Group By Status*, *Grouped by Date* y *Kanban*. Todas usan los mismos datos y respetan la búsqueda y los filtros.
+- **Buscar, filtrar y ordenar**: búsqueda de texto, filtro por persona, estado, prioridad y grupo; orden por nombre, fecha de entrega, prioridad o posición.
+- **Widget settings**: elige qué campo define las columnas (*Status* o *Priority*), activa/desactiva **Divide by** y divide por *Group*, *Status* o *Priority*. Los ajustes se guardan por tablero.
+- **Múltiples tableros**: cambia de proyecto, crea tableros nuevos (con dos grupos y cinco estados por defecto), renómbralos, cámbiales el icono o bórralos.
+- **Equipo**: invita personas y asígnalas a los items.
+- **Dashboard** con KPIs, distribución por estado, carga por persona y próximas fechas de entrega.
+- **Exportar CSV** de los items visibles (respeta búsqueda/filtros/orden).
+- **Reset de datos demo** desde el menú `⋯` o desde la barra lateral.
+- **Responsive**: en móvil la barra de configuración se convierte en un drawer y los carriles se desplazan horizontalmente.
+- **Accesible**: foco visible, etiquetas en botones de icono, cierre con `Esc`, modales con `role="dialog"`, respeto por `prefers-reduced-motion`.
+
+![Dashboard](screenshots/07-dashboard.png)
+
+Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png).
+
+### Datos de ejemplo
+
+| Tablero | Grupos | Estados | Items |
+| --- | --- | --- | --- |
+| **ABC February Catering** 🧁 (por defecto) | Feb Week 1 (azul), Feb Week 2 (verde) | Gathering ingredients, Baking, Packing, Delivered, Stuck | 11 |
+| **Spring Product Launch** 🚀 | Sprint 1, Sprint 2 | Not started, In progress, In review, Done, Stuck | 8 |
+
+Personas: Ruby Lancaster, Miles Whitaker, Grace Holloway, Finn Wallace, Nora Winslow y Alex Morgan (usuario actual). Las fechas de entrega son de febrero/marzo de 2027 para que el tablero de ejemplo siga siendo útil.
+
+## Cómo ejecutarla
+
+Requisitos: **Node.js 22+** (probado con Node 24; `better-sqlite3` 13 requiere Node 22 o superior) y, opcionalmente, pnpm. Si no tienes pnpm, usa `npm`.
+
+```bash
+# 1. Instalar dependencias
+pnpm install          # o: npm install
+
+# 2. Compilar Tailwind + Alpine (genera public/styles.css y public/app.js)
+pnpm build            # o: npm run build
+
+# 3. Arrancar el servidor
+pnpm start            # o: npm start
+```
+
+Abre **http://127.0.0.1:3000**.
+
+> Los assets compilados (`public/styles.css`, `public/app.js`) se incluyen en el repo, así que `pnpm start` funciona directamente tras instalar dependencias; `pnpm build` solo es necesario si tocas `src/client/**` o `src/styles.css`.
+
+### Variables de entorno
+
+| Variable | Default | Uso |
+| --- | --- | --- |
+| `PORT` | `3000` | Puerto HTTP. |
+| `HOST` | `127.0.0.1` | Interfaz de escucha. |
+| `DATABASE_PATH` | `data/boardly.db` | Ruta del archivo SQLite. Usa `:memory:` para una base efímera. |
+
+La base de datos se crea y se siembra automáticamente la primera vez. Los datos quedan en `data/boardly.db` (ignorado por git). Si quieres empezar de cero, usa **Reset demo data** en la app o borra el archivo.
+
+## Tests
+
+```bash
+pnpm test          # API + SQLite (20) + lógica Alpine (30)  -> 50 tests, base en memoria
+pnpm test:api      # solo API/SQLite  -> tests/api.test.js
+pnpm test:client   # solo lógica cliente -> src/client/__tests__/app.test.mjs
+pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (23 checks)
+pnpm screenshot    # Capturas de QA en screenshots/
+```
+
+- `pnpm test` levanta la app Express con una base SQLite en memoria y cubre CRUD de items/tableros, validaciones, reglas de settings, reset, etc. No toca `data/boardly.db`. La suite de cliente (`test:client`) bundlea `src/client/app.js` con esbuild y Alpine/DOM simulados para probar filtros, `laneRows`, `tableGroups`, dashboard, DnD, validaciones, CSV y flujos de estado.
+- `pnpm test:e2e` arranca un servidor desechable en el puerto 4392, recorre la UI real (crear/editar/mover items, arrastrar, cambiar settings, vistas, invitar, crear/renombrar/borrar tablero, reset, móvil) y comprueba que no haya errores de consola. Necesita Chrome o Edge instalado; si está en una ruta distinta, define `CHROME_PATH` (también `E2E_PORT` si el 4392 está ocupado). Los fallos guardan una captura en `test-results/e2e-failure.png`.
+- `pnpm screenshot` levanta un servidor con base en memoria y guarda las capturas en `screenshots/`; acepta `--only kanban,table,dashboard,states,mobile`, `--out <carpeta>`, `--url <url>` y `--port <puerto>`.
+
+## Estructura del proyecto
+
+```
+server.js                 Express + static + arranque; exporta createApp()
+src/server/
+  db.js                   Esquema SQLite, migraciones/creación, reset
+  seed.js                 Datos demo deterministas (2 tableros, 6 personas, 19 items)
+  people.js               Helpers de personas/iniciales/colores
+  app.js                  Rutas REST /api, validación y estáticos
+src/client/
+  api.js                  Cliente fetch con errores legibles
+  app.js                  Componente Alpine `app`: estado, getters, acciones, DnD
+  __tests__/app.test.mjs  Tests de lógica del cliente (node:test + esbuild)
+src/styles.css            Tailwind v4 + sistema de diseño monday.com-inspired
+public/
+  index.html              Markup semántico con directivas Alpine
+  app.js / styles.css     Bundles generados por `pnpm build`
+  assets/                 Logo, favicon, avatares
+  fonts/                  Figtree variable (woff2 local)
+scripts/
+  build.mjs               Tailwind CLI + esbuild
+  screenshot.mjs          Capturas con Chrome headless
+tests/
+  api.test.js             Tests de API + SQLite (20 tests)
+  e2e.mjs                 Flujo completo de UI con Playwright (23 checks)
+docs/CONTRACT.md          Contrato de API, datos y estado/acciones Alpine
+pnpm-workspace.yaml       Aprobaciones de build scripts para pnpm 11
+data/boardly.db           Base local (se crea al arrancar; no versionada)
+screenshots/              Capturas de la app (generadas con pnpm screenshot)
+```
+
+## API
+
+La app usa una API JSON local. Resumen:
+
+| Método | Ruta | Descripción |
+| --- | --- | --- |
+| `GET` | `/api/health` | Estado del servidor. |
+| `GET` | `/api/boards` | Lista de tableros con su número de items. |
+| `GET` | `/api/boards/:id` | Estado completo del tablero (board, grupos, estados, prioridades, personas, items, meta). |
+| `POST` | `/api/boards` | Crea un tablero con su plantilla por defecto. |
+| `PATCH` | `/api/boards/:id` | Renombra/icono y/o cambia settings (`kanbanColumn`, `divideEnabled`, `divideBy`). |
+| `DELETE` | `/api/boards/:id` | Borra un tablero (no permite borrar el último). |
+| `POST` | `/api/boards/:id/items` | Crea un item. |
+| `PATCH` | `/api/items/:id` | Edita campos y/o mueve el item de grupo/estado/prioridad; si cambia de carril sin `position`, se añade al final. |
+| `DELETE` | `/api/items/:id` | Borra un item. |
+| `GET` / `POST` | `/api/people` | Lista / invita personas. |
+| `POST` | `/api/reset` | Restaura los datos demo. |
+
+Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. El detalle completo de payloads, validaciones y semántica está en [`docs/CONTRACT.md`](docs/CONTRACT.md).
+
+## Decisiones de diseño
+
+- **Inspiración, no copia**: la interfaz toma la paleta, la densidad, los carriles de color, las tarjetas con chips y el panel *Widget settings* de la vista Kanban de monday.com, con marca propia (**Boardly**) y datos del tablero de referencia.
+- **Idioma**: la UI está en inglés para coincidir con el tablero de referencia (*ABC February Catering*); el README está en español.
+- **Todo local**: Figtree se sirve desde `public/fonts/`, los iconos son SVG inline y los avatares son locales (fotos de demostración de [randomuser.me](https://randomuser.me/)). No hay peticiones a CDNs.
+- **Persistencia real**: cada acción relevante se guarda en SQLite; recargar la página conserva tableros, items, settings y equipo. El estado de UI (filtros, búsqueda, vista, sidebar) se reinicia al recargar salvo la preferencia de sidebar y el último tablero, que se guardan en `localStorage`.
+- **Settings por tablero**: *Kanban Column* y *Divide by* se guardan en la tabla `boards`. Si `Divide by` coincide con la columna Kanban, la UI lo corrige automáticamente (cambia `Divide by` a *Group*) y el servidor rechaza combinaciones inválidas.
+- **Drag & drop**: se sueltan tarjetas sobre un carril; el item se añade al final de ese carril y se actualiza su campo de agrupación. No hay reordenación manual dentro del mismo carril (la posición se conserva y las tarjetas se ordenan por `position`).
+
+## Limitaciones conocidas
+
+- App local de un solo usuario: sin autenticación, permisos ni colaboración en tiempo real.
+- Los iconos de comentario/actividad de las tarjetas abren el detalle del item; no hay hilo de comentarios ni historial de actividad.
+- Los grupos y estados de un tablero nuevo vienen de una plantilla fija; no se pueden añadir/renombrar grupos o estados desde la UI.
+- No se han incluido *Integrate* ni *Automate* de monday.com; el foco es la gestión Kanban.
+- Las vistas son fijas (no se pueden crear vistas personalizadas).
+- La edición es por modal; la tabla no tiene edición inline.
+
+## Créditos
+
+- Inspirado en la vista Kanban de [monday.com](https://monday.com/). Boardly no está afiliado a monday.com.
+- Tipografía [Figtree](https://fonts.google.com/specimen/Figtree) vía `@fontsource-variable/figtree` (SIL Open Font License).
+- Avatares de demostración de [randomuser.me](https://randomuser.me/).
+- Iconos SVG propios, basados en trazos simples de estilo Feather/Lucide.
