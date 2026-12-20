@@ -113,10 +113,12 @@ async function shot(page, name) {
 async function run() {
   mkdirSync(outDir, { recursive: true });
   await startServer();
+  const launchArgs = ['--hide-scrollbars', '--force-color-profile=srgb', '--disable-lcd-text'];
+  if (process.env.CI) launchArgs.push('--no-sandbox', '--disable-dev-shm-usage');
   const browser = await chromium.launch({
     executablePath: findChrome(),
     headless: true,
-    args: ['--hide-scrollbars', '--force-color-profile=srgb', '--disable-lcd-text'],
+    args: launchArgs,
   });
   try {
     if (wants('kanban')) {

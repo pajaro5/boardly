@@ -200,10 +200,14 @@ async function moveCardByDrag(page, title, fromGroupIndex, fromLaneIndex, toGrou
 
 async function main() {
   await startServer();
+  const launchArgs = ['--hide-scrollbars', '--force-color-profile=srgb', '--disable-lcd-text'];
+  // GitHub-hosted runners run headless Chrome without user namespaces; no-sandbox is
+  // the standard flag for Chrome in CI containers. Local runs keep the sandbox.
+  if (process.env.CI) launchArgs.push('--no-sandbox', '--disable-dev-shm-usage');
   const browser = await chromium.launch({
     executablePath: findChrome(),
     headless: true,
-    args: ['--hide-scrollbars', '--force-color-profile=srgb', '--disable-lcd-text'],
+    args: launchArgs,
   });
   const errors = [];
   let context = null;

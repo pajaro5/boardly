@@ -1,0 +1,114 @@
+name: QA
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: '24'
+  PNPM_VERSION: '11.28.5'
+
+jobs:
+  unit:
+    name: Unit tests (API + client logic)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build assets
+        run: pnpm build
+
+      - name: Verify committed build assets are current
+        run: |
+          if ! git diff --quiet -- public/app.js public/app.js.map public/styles.css; then
+            git diff --stat -- public/app.js public/app.js.map public/styles.css
+            echo "::error::Committed public assets differ from a fresh build. Run 'pnpm build' and commit the result."
+            exit 1
+          fi
+
+      - name: Run API + client unit tests
+        run: pnpm test
+
+      - name: Upload test failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-failure-logs
+          path: test-results/
+          if-no-files-found: ignore
+
+  e2e:
+    name: Browser E2E (Chrome)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build assets
+        run: pnpm build
+
+      - name: Report browser version
+        run: |
+          if [ -x /usr/bin/google-chrome ]; then /usr/bin/google-chrome --version; elif command -v chromium >/dev/null; then chromium --version; else echo "No system Chrome found; e2e will fail"; fi
+
+      - name: Run Playwright end-to-end checks
+        run: pnpm test:e2e
+        env:
+          CI: 'true'
+
+      - name: Capture QA screenshots
+        run: pnpm screenshot
+        env:
+          CI: 'true'
+
+      - name: Upload QA screenshots and failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: boardly-qa-artifacts
+          path: |
+            screenshots/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
