@@ -21,7 +21,8 @@
     "@fontsource-variable/figtree": "^5.2.8",
     "alpinejs": "^3.15.0",
     "better-sqlite3": "^13.2.0",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "express-rate-limit": "^8.7.6"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.14",

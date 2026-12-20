@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import { openDatabase, resetDemoData } from './db.js';
 import {
   CURRENT_USER_NAME,
@@ -23,6 +24,12 @@ const MAX_QUANTITY_LENGTH = 60;
 const MAX_DESCRIPTION_LENGTH = 2000;
 const MAX_ROLE_LENGTH = 60;
 const MAX_ICON_LENGTH = 8;
+
+// Global request budget per IP and minute. Generous for a local single-user app
+// (a page load is ~15-25 requests) while still bounding database/filesystem work
+// and satisfying CodeQL's js/missing-rate-limiting check.
+const DEFAULT_RATE_LIMIT_MAX = 1000;
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 
 const ITEM_COLUMNS = `id, board_id, title, quantity, due_date, status_id, group_id, priority, description, position, created_at, updated_at`;
 const BOARD_COLUMNS = `id, name, icon, kanban_column, divide_enabled, divide_by, created_at, updated_at`;
@@ -446,18 +453,35 @@ function createBoardWithDefaults(db, name, icon) {
  * @param {string} [options.dbPath] SQLite file path or ':memory:'. Defaults to
  *   DATABASE_PATH or `<project>/data/boardly.db`.
  * @param {string} [options.publicDir] Static assets directory. Defaults to `<project>/public`.
+ * @param {number} [options.rateLimitMax] Max requests per IP per minute. Defaults to 1000
+ *   (tests pass a small value to exercise the 429 response).
  * @returns {import('express').Express} the app; `app.locals.db` is the open better-sqlite3 handle
  *   and `app.locals.dbPath` the resolved database path.
  */
-export function createApp({ dbPath, publicDir } = {}) {
+export function createApp({ dbPath, publicDir, rateLimitMax } = {}) {
   const resolvedDbPath = resolveDbPath(dbPath);
   const resolvedPublicDir = resolvePublicDir(publicDir);
   const db = openDatabase(resolvedDbPath);
+  const maxRequests = Number.isFinite(Number(rateLimitMax)) && Number(rateLimitMax) > 0
+    ? Math.floor(Number(rateLimitMax))
+    : DEFAULT_RATE_LIMIT_MAX;
 
   const app = express();
   app.disable('x-powered-by');
   app.locals.db = db;
   app.locals.dbPath = resolvedDbPath;
+
+  // Rate-limit every route (API + static + SPA fallback). Requests that exceed the
+  // budget get JSON 429 with Retry-After and RateLimit-* headers.
+  app.use(
+    rateLimit({
+      windowMs: RATE_LIMIT_WINDOW_MS,
+      limit: maxRequests,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+      message: { error: 'Too many requests. Please slow down and try again shortly.' },
+    }),
+  );
 
   // ---- API router ---------------------------------------------------------
   const api = express.Router();

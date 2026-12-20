@@ -44,9 +44,17 @@ Views (tab ids): `main` ("Main Table"), `dashboard` ("Dashboard"), `by-status`
 
 All endpoints are JSON. Errors: non-2xx with `{ "error": "human readable message" }`.
 API routes live under `/api`; anything else is served from `public/` (Express static).
-The server exports `createApp({ dbPath, publicDir } = {})`; when `server.js` is run directly it
-listens on `PORT` (default 3000) and `HOST` (default `127.0.0.1`). Running it on a fresh database
-creates the schema and seeds the demo data. `GET /api/health` → `{ "ok": true }`.
+The server exports `createApp({ dbPath, publicDir, rateLimitMax } = {})`; when `server.js` is run
+directly it listens on `PORT` (default 3000) and `HOST` (default `127.0.0.1`). Running it on a
+fresh database creates the schema and seeds the demo data. `GET /api/health` → `{ "ok": true }`.
+
+**Rate limiting (added after the first CodeQL run):** every route — API, static assets and the SPA
+fallback — goes through `express-rate-limit` before any handler runs. The default budget is
+**1000 requests per minute per IP** (`createApp({ rateLimitMax })` overrides it). Excess requests
+get `429` JSON `{ "error": "Too many requests. Please slow down and try again shortly." }` plus
+`RateLimit` / `RateLimit-Policy` headers. API tests set a small `rateLimitMax` and assert the 429;
+the CodeQL query `js/missing-rate-limiting` recognises `express-rate-limit` on the route
+installations.
 
 ### Board state payload (returned by GET board, POST board, PATCH board)
 
@@ -134,7 +142,8 @@ Validation / behaviour:
 - Keep it local/simple: synchronous better-sqlite3 access is fine. Enable `PRAGMA foreign_keys = ON`.
 - Tests (`tests/api.test.js`, Node built-in test runner) must cover: health, board state shape,
   item create/update/move append/delete, invalid input cases, settings conflict rule,
-  board create/update/delete (incl. last-board rule), people invite, reset, 404s, and that a fresh
+  board create/update/delete (incl. last-board rule), people invite, reset, 404s, rate limiting
+  (`rateLimitMax`, 429 JSON + headers for API and static/fallback), and that a fresh
   DB gets seeded only once. Use `createApp({ dbPath: ':memory:' })` + `app.listen(0)` or an
   ephemeral temp file; never touch `data/boardly.db`.
 
@@ -468,3 +477,11 @@ reach, message the lead (or patch the markup once lead announces the markup pass
 - **Build output:** `public/app.js` and `public/styles.css` are committed generated artifacts;
   `pnpm start` works after install without a build. Run `pnpm build` after touching `src/client/**`
   or `src/styles.css`.
+- **GitHub QA:** `.github/workflows/qa.yml` runs the 51 unit tests and 23 browser checks (plus a
+  screenshot capture artifact) on every push/PR; `.github/workflows/codeql.yml` runs CodeQL
+  JavaScript analysis. The first CodeQL run reported four `js/missing-rate-limiting` alerts on
+  DB/filesystem routes; they were fixed by adding global `express-rate-limit` middleware and a
+  dedicated 429 test. `pnpm test` now runs 21 API + 30 client tests, and the CI job verifies that
+  committed `public/` assets match a fresh build.
+- **CI Chrome:** `tests/e2e.mjs` and `scripts/screenshot.mjs` pass `--no-sandbox` and
+  `--disable-dev-shm-usage` when `CI=true`, and auto-detect Chrome/Edge (or `CHROME_PATH`).

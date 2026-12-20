@@ -1,5 +1,8 @@
 # Boardly
 
+[![QA](https://github.com/pajaro5/boardly/actions/workflows/qa.yml/badge.svg)](https://github.com/pajaro5/boardly/actions/workflows/qa.yml)
+[![CodeQL](https://github.com/pajaro5/boardly/actions/workflows/codeql.yml/badge.svg)](https://github.com/pajaro5/boardly/actions/workflows/codeql.yml)
+
 Una app sencilla de **Kanban para gestionar proyectos**, con el look & feel de la vista Kanban de **monday.com** y el tablero de referencia *ABC February Catering*.
 
 **Stack:** Node.js + Express · SQLite (better-sqlite3) · Tailwind CSS v4 · Alpine.js · esbuild.
@@ -20,6 +23,7 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 - **Dashboard** con KPIs, distribución por estado, carga por persona y próximas fechas de entrega.
 - **Exportar CSV** de los items visibles (respeta búsqueda/filtros/orden).
 - **Reset de datos demo** desde el menú `⋯` o desde la barra lateral.
+- **Rate limiting**: todas las rutas (API, estáticos y fallback SPA) tienen un presupuesto global de 1000 peticiones/minuto por IP; al superarlo responden `429` JSON con cabeceras `RateLimit`. Configurable con `createApp({ rateLimitMax })`.
 - **Responsive**: en móvil la barra de configuración se convierte en un drawer y los carriles se desplazan horizontalmente.
 - **Accesible**: foco visible, etiquetas en botones de icono, cierre con `Esc`, modales con `role="dialog"`, respeto por `prefers-reduced-motion`.
 
@@ -68,16 +72,33 @@ La base de datos se crea y se siembra automáticamente la primera vez. Los datos
 ## Tests
 
 ```bash
-pnpm test          # API + SQLite (20) + lógica Alpine (30)  -> 50 tests, base en memoria
+pnpm test          # API + SQLite (21) + lógica Alpine (30)  -> 51 tests, base en memoria
 pnpm test:api      # solo API/SQLite  -> tests/api.test.js
 pnpm test:client   # solo lógica cliente -> src/client/__tests__/app.test.mjs
 pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (23 checks)
 pnpm screenshot    # Capturas de QA en screenshots/
 ```
 
-- `pnpm test` levanta la app Express con una base SQLite en memoria y cubre CRUD de items/tableros, validaciones, reglas de settings, reset, etc. No toca `data/boardly.db`. La suite de cliente (`test:client`) bundlea `src/client/app.js` con esbuild y Alpine/DOM simulados para probar filtros, `laneRows`, `tableGroups`, dashboard, DnD, validaciones, CSV y flujos de estado.
+- `pnpm test` levanta la app Express con una base SQLite en memoria y cubre CRUD de items/tableros, validaciones, reglas de settings, reset, rate limiting (429), etc. No toca `data/boardly.db`. La suite de cliente (`test:client`) bundlea `src/client/app.js` con esbuild y Alpine/DOM simulados para probar filtros, `laneRows`, `tableGroups`, dashboard, DnD, validaciones, CSV y flujos de estado.
 - `pnpm test:e2e` arranca un servidor desechable en el puerto 4392, recorre la UI real (crear/editar/mover items, arrastrar, cambiar settings, vistas, invitar, crear/renombrar/borrar tablero, reset, móvil) y comprueba que no haya errores de consola. Necesita Chrome o Edge instalado; si está en una ruta distinta, define `CHROME_PATH` (también `E2E_PORT` si el 4392 está ocupado). Los fallos guardan una captura en `test-results/e2e-failure.png`.
 - `pnpm screenshot` levanta un servidor con base en memoria y guarda las capturas en `screenshots/`; acepta `--only kanban,table,dashboard,states,mobile`, `--out <carpeta>`, `--url <url>` y `--port <puerto>`.
+
+## QA en GitHub
+
+El repo está conectado a GitHub Actions y a CodeQL. En cada push/PR a `main` (o con `workflow_dispatch`) se ejecuta:
+
+| Workflow | Qué hace |
+| --- | --- |
+| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia y corre los 51 tests. Job `e2e`: instala, compila, corre los 23 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
+| **CodeQL** · [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) | Análisis estático de JavaScript/TypeScript; publica resultados en **Security → Code scanning alerts**. |
+
+- Runs de QA: https://github.com/pajaro5/boardly/actions/workflows/qa.yml
+- CodeQL: https://github.com/pajaro5/boardly/actions/workflows/codeql.yml
+- Alertas de seguridad: https://github.com/pajaro5/boardly/security
+
+Para que el job `e2e` sea reproducible en runners Linux, los scripts de Playwright añaden `--no-sandbox --disable-dev-shm-usage` cuando `CI=true` y usan el Chrome del sistema (`/usr/bin/google-chrome`, `/usr/bin/chromium`, etc.).
+
+> El rate limiting global se añadió a raíz de la primera corrida de CodeQL (`js/missing-rate-limiting` en rutas con acceso a base de datos/sistema de archivos). Se usa `express-rate-limit` con 1000 peticiones/minuto por IP por defecto; los tests de API pasan un `rateLimitMax` bajo para verificar el `429` y las cabeceras `RateLimit`.
 
 ## Estructura del proyecto
 
@@ -102,9 +123,10 @@ scripts/
   build.mjs               Tailwind CLI + esbuild
   screenshot.mjs          Capturas con Chrome headless
 tests/
-  api.test.js             Tests de API + SQLite (20 tests)
+  api.test.js             Tests de API + SQLite (21 tests)
   e2e.mjs                 Flujo completo de UI con Playwright (23 checks)
 docs/CONTRACT.md          Contrato de API, datos y estado/acciones Alpine
+.github/workflows/        QA (Actions) y CodeQL (code scanning)
 pnpm-workspace.yaml       Aprobaciones de build scripts para pnpm 11
 data/boardly.db           Base local (se crea al arrancar; no versionada)
 screenshots/              Capturas de la app (generadas con pnpm screenshot)
@@ -128,7 +150,7 @@ La app usa una API JSON local. Resumen:
 | `GET` / `POST` | `/api/people` | Lista / invita personas. |
 | `POST` | `/api/reset` | Restaura los datos demo. |
 
-Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. El detalle completo de payloads, validaciones y semántica está en [`docs/CONTRACT.md`](docs/CONTRACT.md).
+Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. Si se supera el límite de peticiones (1000/minuto por IP por defecto) la respuesta es `429` con `{ "error": "Too many requests…" }` y cabeceras `RateLimit`/`RateLimit-Policy`. El detalle completo de payloads, validaciones y semántica está en [`docs/CONTRACT.md`](docs/CONTRACT.md).
 
 ## Decisiones de diseño
 
@@ -138,6 +160,7 @@ Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. El deta
 - **Persistencia real**: cada acción relevante se guarda en SQLite; recargar la página conserva tableros, items, settings y equipo. El estado de UI (filtros, búsqueda, vista, sidebar) se reinicia al recargar salvo la preferencia de sidebar y el último tablero, que se guardan en `localStorage`.
 - **Settings por tablero**: *Kanban Column* y *Divide by* se guardan en la tabla `boards`. Si `Divide by` coincide con la columna Kanban, la UI lo corrige automáticamente (cambia `Divide by` a *Group*) y el servidor rechaza combinaciones inválidas.
 - **Drag & drop**: se sueltan tarjetas sobre un carril; el item se añade al final de ese carril y se actualiza su campo de agrupación. No hay reordenación manual dentro del mismo carril (la posición se conserva y las tarjetas se ordenan por `position`).
+- **Rate limiting**: middleware global `express-rate-limit` (API, estáticos y fallback SPA) para acotar trabajo de base de datos/sistema de archivos por IP. Se añadió tras la primera corrida de CodeQL; el límite es configurable (`createApp({ rateLimitMax })`) y los tests verifican el `429`.
 
 ## Limitaciones conocidas
 

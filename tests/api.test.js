@@ -1440,3 +1440,23 @@ test('static files are served and non-API GETs fall back to index.html without s
     fs.rmSync(tmpPublic, { recursive: true, force: true });
   }
 });
+
+test('rate limiting returns JSON 429 with rate-limit headers once the per-IP budget is spent', async () => {
+  await withServer({ rateLimitMax: 4 }, async ({ baseUrl }) => {
+    for (let i = 0; i < 4; i += 1) {
+      const health = expectJson(await call(baseUrl, 'GET', '/api/health'));
+      assert.deepEqual(health, { ok: true });
+    }
+
+    const limited = await call(baseUrl, 'GET', '/api/health');
+    assertError(limited, 429, /Too many requests/i);
+    assert.ok(
+      limited.headers.get('ratelimit') || limited.headers.get('ratelimit-policy'),
+      '429 should include RateLimit / RateLimit-Policy headers',
+    );
+
+    // The limiter is global: static assets and the SPA fallback are covered too.
+    assertError(await call(baseUrl, 'GET', '/assets/missing.png'), 429);
+    assertError(await call(baseUrl, 'GET', '/boards/42', undefined, { Accept: 'text/html' }), 429);
+  });
+});
