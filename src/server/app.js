@@ -159,6 +159,11 @@ function readPosition(value) {
   return value;
 }
 
+// v1.4 relative card placement (PATCH /api/items/:id with beforeId / afterId).
+const PLACEMENT_BOTH_ERROR = 'Specify either beforeId or afterId, not both.';
+const PLACEMENT_WITH_POSITION_ERROR = 'Position cannot be combined with beforeId or afterId.';
+const PLACEMENT_TARGET_ERROR = 'Placement target must be another item on the same board.';
+
 // ---------------------------------------------------------------------------
 // Structure validation helpers (v1.3): phases (groups) and columns (statuses)
 // ---------------------------------------------------------------------------
@@ -334,6 +339,23 @@ function requireItemRow(db, rawId) {
   const item = findItemRow(db, parseRouteId(rawId));
   if (!item) throw new HttpError(404, 'Item not found.');
   return item;
+}
+
+/**
+ * v1.4: the target of a relative placement (beforeId / afterId) must be a positive
+ * integer id of another existing item on the patched item's own board. Strings,
+ * null, floats, zero, unknown ids, other-board ids and self all fail with the same
+ * 400 message; a missing target is never a 404.
+ */
+function readPlacementTarget(db, item, value) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0 || value === item.id) {
+    throw badRequest(PLACEMENT_TARGET_ERROR);
+  }
+  const target = db.prepare('SELECT id, board_id FROM items WHERE id = ?').get(value);
+  if (!target || target.board_id !== item.board_id) {
+    throw badRequest(PLACEMENT_TARGET_ERROR);
+  }
+  return target.id;
 }
 
 function assigneesForItem(db, itemId) {
@@ -925,11 +947,33 @@ export function createApp({ dbPath, publicDir, rateLimitMax } = {}) {
     let assigneeIds = null;
     if (hasOwn(body, 'assigneeIds')) assigneeIds = readAssigneeIds(db, body.assigneeIds);
 
+    // ---- v1.4: relative placement (beforeId / afterId) --------------------
+    // Key presence decides "supplied": `beforeId: null` is an invalid target, not
+    // "no placement". Placement conflicts are checked before the target and before
+    // the position value; when both ids are present the mutual-exclusivity message
+    // wins even if `position` is supplied too.
+    const hasBeforeId = hasOwn(body, 'beforeId');
+    const hasAfterId = hasOwn(body, 'afterId');
     const positionSupplied = hasOwn(body, 'position');
+
+    if (hasBeforeId && hasAfterId) throw badRequest(PLACEMENT_BOTH_ERROR);
+    if ((hasBeforeId || hasAfterId) && positionSupplied) {
+      throw badRequest(PLACEMENT_WITH_POSITION_ERROR);
+    }
+
+    let placement = null; // { targetId, side: 'before' | 'after' }
+    if (hasBeforeId || hasAfterId) {
+      placement = {
+        side: hasBeforeId ? 'before' : 'after',
+        targetId: readPlacementTarget(db, item, hasBeforeId ? body.beforeId : body.afterId),
+      };
+    }
+
+    // Explicit position (never combined with beforeId/afterId, rejected above).
     let nextPosition = positionSupplied ? readPosition(body.position) : item.position;
 
-    // Moving between lanes appends to the end of the board order unless a
-    // position was supplied. Supplying the value an item already has is not a move.
+    // Without an explicit position or placement, moving between lanes appends to the
+    // end of the board order; supplying the value an item already has is not a move.
     const laneChanged =
       next.statusId !== item.status_id ||
       next.groupId !== item.group_id ||
@@ -937,7 +981,30 @@ export function createApp({ dbPath, publicDir, rateLimitMax } = {}) {
 
     const now = new Date().toISOString();
     const update = db.transaction(() => {
-      if (!positionSupplied && laneChanged) {
+      if (placement) {
+        // Build the board's global order (position ASC, id ASC), take this item out,
+        // insert it immediately before/after the target, then canonicalize every item
+        // of the board to position 0..N-1. Other items only get a new position: their
+        // updated_at and all other fields stay untouched. The patched item is written
+        // just below with its updated fields and a bumped updated_at. A grouping change
+        // never appends here because the placement is explicit.
+        const order = db
+          .prepare('SELECT id FROM items WHERE board_id = ? ORDER BY position ASC, id ASC')
+          .all(item.board_id)
+          .map((row) => row.id);
+        const remaining = order.filter((id) => id !== item.id);
+        const targetIndex = remaining.indexOf(placement.targetId);
+        if (targetIndex === -1) throw badRequest(PLACEMENT_TARGET_ERROR);
+        const insertIndex = placement.side === 'before' ? targetIndex : targetIndex + 1;
+        const newOrder = [
+          ...remaining.slice(0, insertIndex),
+          item.id,
+          ...remaining.slice(insertIndex),
+        ];
+        const setPosition = db.prepare('UPDATE items SET position = ? WHERE id = ?');
+        newOrder.forEach((id, index) => setPosition.run(index, id));
+        nextPosition = insertIndex;
+      } else if (!positionSupplied && laneChanged) {
         const { maxPosition } = db
           .prepare('SELECT MAX(position) AS maxPosition FROM items WHERE board_id = ?')
           .get(item.board_id);

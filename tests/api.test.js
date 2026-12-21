@@ -1395,6 +1395,7 @@ test('malformed JSON bodies return 400 JSON errors without changing state', asyn
       ['POST', '/api/people', '{"name": "x",}'],
       ['POST', '/api/boards/1/items', '{"title": "x"'],
       ['PATCH', '/api/items/1', '{"title": }'],
+      ['PATCH', '/api/items/1', '{"beforeId": }'],
       ['POST', '/api/reset', 'not json'],
       ['POST', '/api/boards/1/groups', '{"name": }'],
       ['PATCH', '/api/boards/1/groups/1', '{"name": }'],
@@ -2521,5 +2522,490 @@ test('structure mutations never change board settings, names or other boards, an
     assert.deepEqual(afterReset.groups.at(-1), { id: 5, name: 'Fresh phase', color: '#fdab3d', position: 2 });
     afterReset = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Fresh column' }), 201);
     assert.deepEqual(afterReset.statuses.at(-1), { id: 11, name: 'Fresh column', color: '#579bfc', position: 5 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v1.4 — Reorder cards: relative placement (beforeId / afterId) on PATCH item
+// ---------------------------------------------------------------------------
+
+const PLACEMENT_BOTH_ERROR = 'Specify either beforeId or afterId, not both.';
+const PLACEMENT_WITH_POSITION_ERROR = 'Position cannot be combined with beforeId or afterId.';
+const PLACEMENT_TARGET_ERROR = 'Placement target must be another item on the same board.';
+
+const itemOrder = (state) => state.items.map((item) => item.id);
+
+/**
+ * Assert the side effects of a relative placement:
+ * - board, groups, statuses, priorities, people, currentUser and meta are unchanged
+ *   (in particular board.updatedAt is NOT bumped);
+ * - every item is renumbered 0..N-1 in payload order;
+ * - every item except the patched one keeps all fields AND updatedAt (only position moves);
+ * - the patched item's updatedAt is bumped (its other fields are asserted per test).
+ */
+function assertRelativePlacement(beforeState, afterState, patchedId) {
+  assert.equal(afterState.items.length, beforeState.items.length);
+  assert.deepEqual(afterState.board, beforeState.board);
+  assert.deepEqual(afterState.groups, beforeState.groups);
+  assert.deepEqual(afterState.statuses, beforeState.statuses);
+  assert.deepEqual(afterState.priorities, beforeState.priorities);
+  assert.deepEqual(afterState.people, beforeState.people);
+  assert.deepEqual(afterState.currentUser, beforeState.currentUser);
+  assert.deepEqual(afterState.meta, beforeState.meta);
+  assert.deepEqual(
+    afterState.items.map((item) => item.position),
+    afterState.items.map((_, index) => index),
+    'every item of the board must be renumbered 0..N-1 in payload order',
+  );
+  assert.deepEqual(
+    afterState.items.map((item) => item.id).slice().sort((a, b) => a - b),
+    beforeState.items.map((item) => item.id).slice().sort((a, b) => a - b),
+  );
+  for (const beforeItem of beforeState.items) {
+    const afterItem = afterState.items.find((item) => item.id === beforeItem.id);
+    assert.ok(afterItem, `item ${beforeItem.id} must survive the relative placement`);
+    assertIso(afterItem.updatedAt);
+    if (beforeItem.id === patchedId) {
+      assert.notEqual(
+        afterItem.updatedAt,
+        beforeItem.updatedAt,
+        `patched item ${patchedId} updatedAt must bump`,
+      );
+      assert.equal(afterItem.createdAt, beforeItem.createdAt);
+    } else {
+      const beforeRest = { ...beforeItem };
+      delete beforeRest.position;
+      const afterRest = { ...afterItem };
+      delete afterRest.position;
+      assert.deepEqual(afterRest, beforeRest, `item ${beforeItem.id} must keep all fields and updatedAt`);
+    }
+  }
+}
+
+test('PATCH item with beforeId/afterId reorders the board, renumbers positions 0..N-1 and bumps only the moved item', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const initial = await getState(baseUrl, 1);
+    const board2Before = await getState(baseUrl, 2);
+
+    // ---- afterId (middle): Apple Cider Doughnuts (id 3, pos 2) right AFTER Cinnamon-Maple (id 1) ----
+    let prev = initial;
+    let res = expectJson(await call(baseUrl, 'PATCH', '/api/items/3', { afterId: 1 }));
+    assert.deepEqual(Object.keys(res), ['item']);
+    assert.equal(res.item.id, 3);
+    assert.equal(res.item.position, 1);
+    assert.equal(res.item.statusId, 2);
+    assert.equal(res.item.groupId, 1);
+    assert.equal(res.item.priority, 'Medium');
+    assert.deepEqual(res.item.assigneeIds, [2, 5]);
+    assert.equal(res.item.createdAt, findItem(prev, 3).createdAt);
+    let state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [1, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[1, 0], [3, 1], [2, 2], [4, 3], [5, 4], [6, 5], [7, 6], [8, 7], [9, 8], [10, 9], [11, 10]],
+    );
+    assertRelativePlacement(prev, state, 3);
+    assert.deepEqual(res.item, findItem(state, 3)); // response is the persisted item
+    // Same-lane move without field changes: only position and updatedAt differ.
+    assert.deepEqual(
+      { ...findItem(state, 3), position: findItem(prev, 3).position, updatedAt: findItem(prev, 3).updatedAt },
+      findItem(prev, 3),
+    );
+    assert.deepEqual(await getState(baseUrl, 2), board2Before); // other board untouched
+
+    // ---- beforeId (first): Rosemary Focaccia (id 11, currently last) immediately BEFORE Cinnamon-Maple (id 1) ----
+    prev = state;
+    res = expectJson(await call(baseUrl, 'PATCH', '/api/items/11', { beforeId: 1 }));
+    assert.equal(res.item.position, 0);
+    state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [11, 1, 3, 2, 4, 5, 6, 7, 8, 9, 10]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[11, 0], [1, 1], [3, 2], [2, 3], [4, 4], [5, 5], [6, 6], [7, 7], [8, 8], [9, 9], [10, 10]],
+    );
+    assertRelativePlacement(prev, state, 11);
+    assert.deepEqual(res.item, findItem(state, 11));
+    // Item 3 (moved in the previous step) keeps its step-1 timestamp and fields.
+    assert.equal(findItem(state, 3).updatedAt, findItem(prev, 3).updatedAt);
+
+    // ---- afterId (last): Cinnamon-Maple (id 1) immediately AFTER Seeded Rye Loaf (id 10) ----
+    prev = state;
+    res = expectJson(await call(baseUrl, 'PATCH', '/api/items/1', { afterId: 10 }));
+    assert.equal(res.item.position, 10);
+    state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [11, 3, 2, 4, 5, 6, 7, 8, 9, 10, 1]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[11, 0], [3, 1], [2, 2], [4, 3], [5, 4], [6, 5], [7, 6], [8, 7], [9, 8], [10, 9], [1, 10]],
+    );
+    assertRelativePlacement(prev, state, 1);
+    assert.deepEqual(res.item, findItem(state, 1));
+    // Board settings/name/icon/updatedAt and the other board never change.
+    assert.deepEqual(state.board, initial.board);
+    assert.deepEqual(await getState(baseUrl, 2), board2Before);
+    const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(boards.map((board) => [board.id, board.itemCount]), [[1, 11], [2, 8]]);
+    assert.equal(boards[0].updatedAt, initial.board.updatedAt);
+    assert.equal(boards[1].updatedAt, board2Before.board.updatedAt);
+  });
+});
+
+test('relative placement combined with grouping, field and assignee changes inserts next to the target instead of appending', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const initial = await getState(baseUrl, 1);
+    const board2Before = await getState(baseUrl, 2);
+
+    // Move Cinnamon-Maple (id 1) from Feb Week 1 / Gathering ingredients into Feb Week 2 / Baking,
+    // right AFTER Sourdough English Muffins (id 8, position 7), changing several fields at once.
+    // It must land at position 7 (next to the target), NOT be appended at 11.
+    let prev = initial;
+    let res = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/1', {
+        title: '  Cinnamon Buns (moved)  ',
+        statusId: 2,
+        groupId: 2,
+        priority: 'Low',
+        assigneeIds: [2, 3],
+        description: 'Moved into the Baking lane',
+        afterId: 8,
+      }),
+    );
+    const moved = res.item;
+    assert.equal(moved.id, 1);
+    assert.equal(moved.title, 'Cinnamon Buns (moved)');
+    assert.equal(moved.quantity, '2 dozen'); // untouched
+    assert.equal(moved.dueDate, '2027-02-03'); // untouched
+    assert.equal(moved.statusId, 2);
+    assert.equal(moved.groupId, 2);
+    assert.equal(moved.priority, 'Low');
+    assert.equal(moved.description, 'Moved into the Baking lane');
+    assert.deepEqual(moved.assigneeIds, [2, 3]);
+    assert.deepEqual(moved.assignees.map((person) => person.name), ['Miles Whitaker', 'Grace Holloway']);
+    assert.equal(moved.position, 7);
+    let state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [2, 3, 4, 5, 6, 7, 8, 1, 9, 10, 11]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[2, 0], [3, 1], [4, 2], [5, 3], [6, 4], [7, 5], [8, 6], [1, 7], [9, 8], [10, 9], [11, 10]],
+    );
+    assertRelativePlacement(prev, state, 1);
+    assert.deepEqual(moved, findItem(state, 1));
+    // Target item (id 8) only got a new position: updatedAt and grouping are untouched.
+    assert.equal(findItem(state, 8).updatedAt, findItem(prev, 8).updatedAt);
+    assert.equal(findItem(state, 8).statusId, 2);
+    assert.equal(findItem(state, 8).groupId, 2);
+    // The moved item sits next to its target inside the target lane (Feb Week 2 / Baking):
+    // id 8, then the inserted id 1, then id 9 — the appended position 11 was NOT used.
+    assert.deepEqual(
+      state.items.filter((item) => item.statusId === 2 && item.groupId === 2).map((item) => item.id),
+      [8, 1, 9],
+    );
+    assert.deepEqual(await getState(baseUrl, 2), board2Before);
+
+    // ---- beforeId across lanes WITHOUT changing grouping: Rosemary Focaccia (id 11, Feb Week 2 /
+    // Packing) is placed immediately before Pistachio-Orange Danishes (id 4, Feb Week 1 / Packing). ----
+    prev = state;
+    res = expectJson(await call(baseUrl, 'PATCH', '/api/items/11', { beforeId: 4 }));
+    assert.equal(res.item.position, 2);
+    assert.equal(res.item.statusId, 3); // grouping untouched
+    assert.equal(res.item.groupId, 2);
+    assert.deepEqual(res.item.assigneeIds, [1]);
+    state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [2, 3, 11, 4, 5, 6, 7, 8, 1, 9, 10]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[2, 0], [3, 1], [11, 2], [4, 3], [5, 4], [6, 5], [7, 6], [8, 7], [1, 8], [9, 9], [10, 10]],
+    );
+    assertRelativePlacement(prev, state, 11);
+    assert.deepEqual(res.item, findItem(state, 11));
+
+    // ---- beforeId + grouping change: Cheddar-Chive Scones (id 5, Feb Week 1 / Delivered) moves to
+    // Feb Week 2 / Gathering ingredients immediately BEFORE Sourdough Country Loaves (id 7). ----
+    prev = state;
+    res = expectJson(
+      await call(baseUrl, 'PATCH', '/api/items/5', {
+        groupId: 2,
+        statusId: 1,
+        priority: 'High',
+        beforeId: 7,
+      }),
+    );
+    assert.equal(res.item.position, 5);
+    assert.equal(res.item.groupId, 2);
+    assert.equal(res.item.statusId, 1);
+    assert.equal(res.item.priority, 'High');
+    assert.deepEqual(res.item.assigneeIds, [3, 4]); // untouched
+    state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [2, 3, 11, 4, 6, 5, 7, 8, 1, 9, 10]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[2, 0], [3, 1], [11, 2], [4, 3], [6, 4], [5, 5], [7, 6], [8, 7], [1, 8], [9, 9], [10, 10]],
+    );
+    assertRelativePlacement(prev, state, 5);
+    assert.deepEqual(res.item, findItem(state, 5));
+    // In the target lane (Feb Week 2 / Gathering ingredients) it lands before id 7: order [5, 7].
+    assert.deepEqual(
+      state.items.filter((item) => item.groupId === 2 && item.statusId === 1).map((item) => item.id),
+      [5, 7],
+    );
+    // Board settings/name/icon/updatedAt stay untouched by all three placements.
+    assert.deepEqual(state.board, initial.board);
+    assert.deepEqual(await getState(baseUrl, 2), board2Before);
+  });
+});
+
+test('relative placement uses the position/id order as tiebreak and canonicalizes fractional positions', async () => {
+  // ---- id tiebreak: items 1 and 6 share position 5; the lower id comes first ----
+  await withServer({}, async ({ baseUrl }) => {
+    const initial = await getState(baseUrl, 1);
+
+    // Explicit position (existing semantics): item 1 takes position 5, tying with item 6 (id 6).
+    // Positions are not renumbered and only item 1's updatedAt changes.
+    let res = expectJson(await call(baseUrl, 'PATCH', '/api/items/1', { position: 5 }));
+    assert.equal(res.item.position, 5);
+    let state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [2, 3, 4, 5, 1, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[2, 1], [3, 2], [4, 3], [5, 4], [1, 5], [6, 5], [7, 6], [8, 7], [9, 8], [10, 9], [11, 10]],
+    );
+    for (const original of initial.items) {
+      const current = findItem(state, original.id);
+      if (original.id === 1) continue;
+      assert.deepEqual(current, original);
+    }
+    assert.notEqual(findItem(state, 1).updatedAt, findItem(initial, 1).updatedAt);
+
+    // Place Blueberry Streusel Muffins (id 9) immediately BEFORE Mini Quiches (id 6). The board
+    // order is built by position then id, so item 1 (position 5, id 1) precedes item 6
+    // (position 5, id 6): item 9 lands between them and everything is renumbered 0..N-1.
+    const prev = state;
+    res = expectJson(await call(baseUrl, 'PATCH', '/api/items/9', { beforeId: 6 }));
+    assert.equal(res.item.position, 5);
+    state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [2, 3, 4, 5, 1, 9, 6, 7, 8, 10, 11]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[2, 0], [3, 1], [4, 2], [5, 3], [1, 4], [9, 5], [6, 6], [7, 7], [8, 8], [10, 9], [11, 10]],
+    );
+    assertRelativePlacement(prev, state, 9);
+    assert.deepEqual(res.item, findItem(state, 9));
+    // The id tiebreak (1 before 6) is what puts item 1 before the inserted item 9.
+    assert.ok(findItem(state, 1).position < findItem(state, 9).position);
+    assert.ok(findItem(state, 9).position < findItem(state, 6).position);
+  });
+
+  // ---- fractional positions (and gaps) are canonicalized to integers 0..N-1 ----
+  await withServer({}, async ({ baseUrl }) => {
+    expectJson(await call(baseUrl, 'PATCH', '/api/items/2', { position: 0.25 }));
+    expectJson(await call(baseUrl, 'PATCH', '/api/items/9', { position: 3.5 }));
+    const before = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(before), [1, 2, 3, 4, 9, 5, 6, 7, 8, 10, 11]);
+    assert.deepEqual(before.items.map((item) => item.position), [0, 0.25, 2, 3, 3.5, 4, 5, 6, 7, 9, 10]);
+
+    // Place Seeded Rye Loaf (id 10) immediately AFTER Apple Cider Doughnuts (id 2, position 0.25).
+    const res = expectJson(await call(baseUrl, 'PATCH', '/api/items/10', { afterId: 2 }));
+    assert.equal(res.item.position, 2);
+    const after = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(after), [1, 2, 10, 3, 4, 9, 5, 6, 7, 8, 11]);
+    assert.deepEqual(
+      after.items.map((item) => [item.id, item.position]),
+      [[1, 0], [2, 1], [10, 2], [3, 3], [4, 4], [9, 5], [5, 6], [6, 7], [7, 8], [8, 9], [11, 10]],
+    );
+    assertRelativePlacement(before, after, 10);
+    assert.deepEqual(res.item, findItem(after, 10));
+    assert.ok(after.items.every((item) => Number.isInteger(item.position)));
+  });
+});
+
+test('PATCH item placement validation rejects conflicting options and bad targets with exact 400s and no state change', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+    const board2Before = await getState(baseUrl, 2);
+
+    // ---- both beforeId and afterId (mutual exclusivity wins, even with position) ----
+    for (const body of [
+      { beforeId: 2, afterId: 3 },
+      { beforeId: 2, afterId: 2 },
+      { beforeId: 2, afterId: null },
+      { beforeId: '2', afterId: '3' },
+      { beforeId: 2, afterId: 3, title: 'Valid title' },
+      { beforeId: 2, afterId: 3, position: 4 },
+      { beforeId: 2, afterId: 3, position: 'bad' },
+    ]) {
+      assertError(await call(baseUrl, 'PATCH', '/api/items/1', body), 400, PLACEMENT_BOTH_ERROR);
+    }
+
+    // ---- position combined with beforeId or afterId ----
+    for (const body of [
+      { position: 3, beforeId: 2 },
+      { position: 3, afterId: 2 },
+      { position: 0, beforeId: 2 },
+      { position: 1.5, afterId: 2 },
+      { position: null, afterId: 2 },
+      { position: 'bad', beforeId: 2 }, // the combination is checked before the position value
+      { position: 3, beforeId: 2, title: 'Valid title' },
+      { position: 3, beforeId: 999 }, // ...and before the target
+    ]) {
+      assertError(await call(baseUrl, 'PATCH', '/api/items/1', body), 400, PLACEMENT_WITH_POSITION_ERROR);
+    }
+
+    // ---- bad placement targets: self, unknown, other board, non-number, null, zero, negatives, floats ----
+    // Board 1 items are 1-11 (1 is the patched item itself); 12 and 19 belong to board 2.
+    for (const value of [1, 999, 12, 19, '2', 'abc', '', null, true, false, ['2'], { id: 2 }, 0, -1, 2.5, 1.5, 999999]) {
+      assertError(await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: value }), 400, PLACEMENT_TARGET_ERROR);
+      assertError(await call(baseUrl, 'PATCH', '/api/items/1', { afterId: value }), 400, PLACEMENT_TARGET_ERROR);
+    }
+    // A board-2 item referencing board-1 items (12 is the patched item itself) is rejected too.
+    assertError(await call(baseUrl, 'PATCH', '/api/items/12', { beforeId: 1 }), 400, PLACEMENT_TARGET_ERROR);
+    assertError(await call(baseUrl, 'PATCH', '/api/items/12', { afterId: 11 }), 400, PLACEMENT_TARGET_ERROR);
+    assertError(await call(baseUrl, 'PATCH', '/api/items/12', { beforeId: 12 }), 400, PLACEMENT_TARGET_ERROR);
+
+    // ---- other-field validation keeps its existing messages even with a valid placement ----
+    assertError(await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: 2, title: '' }), 400, 'Title is required.');
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: 2, title: 'T'.repeat(141) }),
+      400,
+      'Title must be 140 characters or fewer.',
+    );
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: 2, statusId: 6 }),
+      400,
+      'Status does not belong to this board.',
+    );
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { afterId: 2, groupId: 3 }),
+      400,
+      'Group does not belong to this board.',
+    );
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: 2, priority: 'Urgent' }),
+      400,
+      'Priority must be one of: High, Medium, Low.',
+    );
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: 2, dueDate: '2027-02-30' }),
+      400,
+      'Due date must be a valid date in YYYY-MM-DD format.',
+    );
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { afterId: 2, assigneeIds: [999] }),
+      400,
+      'Assignee 999 does not exist.',
+    );
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: 2, quantity: 'Q'.repeat(61) }),
+      400,
+      'Quantity must be 60 characters or fewer.',
+    );
+    // Other fields are validated before the placement options.
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { beforeId: 2, position: 3, title: '' }),
+      400,
+      'Title is required.',
+    );
+
+    // Item lookup still comes first: unknown item -> 404, not a placement error.
+    assertError(await call(baseUrl, 'PATCH', '/api/items/999', { beforeId: 2 }), 404, 'Item not found.');
+    assertError(await call(baseUrl, 'PATCH', '/api/items/abc', { afterId: 2 }), 404, 'Item not found.');
+    // Non-object JSON body still fails the body check.
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', [{ beforeId: 2 }]),
+      400,
+      'Request body must be a JSON object.',
+    );
+
+    // ---- nothing changed: positions, fields and updatedAt of every item on both boards ----
+    assert.deepEqual(await getState(baseUrl, 1), before);
+    assert.deepEqual(await getState(baseUrl, 2), board2Before);
+    assert.equal(before.items.map((item) => item.position).join(','), '0,1,2,3,4,5,6,7,8,9,10');
+  });
+});
+
+test('relative placement is board-scoped, renumbers only that board and leaves the other board untouched', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const board1Before = await getState(baseUrl, 1);
+    const board2Initial = await getState(baseUrl, 2);
+
+    // Board 2: move the last item (id 19, position 7) immediately BEFORE the first (id 12, position 0).
+    let prev = board2Initial;
+    let res = expectJson(await call(baseUrl, 'PATCH', '/api/items/19', { beforeId: 12 }));
+    assert.equal(res.item.id, 19);
+    assert.equal(res.item.position, 0);
+    let board2 = await getState(baseUrl, 2);
+    assert.deepEqual(itemOrder(board2), [19, 12, 13, 14, 15, 16, 17, 18]);
+    assert.deepEqual(
+      board2.items.map((item) => [item.id, item.position]),
+      [[19, 0], [12, 1], [13, 2], [14, 3], [15, 4], [16, 5], [17, 6], [18, 7]],
+    );
+    assertRelativePlacement(prev, board2, 19);
+
+    // Board 2 again: move item 12 immediately AFTER the last item (id 18).
+    prev = board2;
+    res = expectJson(await call(baseUrl, 'PATCH', '/api/items/12', { afterId: 18 }));
+    assert.equal(res.item.position, 7);
+    board2 = await getState(baseUrl, 2);
+    assert.deepEqual(itemOrder(board2), [19, 13, 14, 15, 16, 17, 18, 12]);
+    assert.deepEqual(
+      board2.items.map((item) => [item.id, item.position]),
+      [[19, 0], [13, 1], [14, 2], [15, 3], [16, 4], [17, 5], [18, 6], [12, 7]],
+    );
+    assertRelativePlacement(prev, board2, 12);
+    assert.equal(board2.board.updatedAt, board2Initial.board.updatedAt);
+
+    // Board 1 never moved: identical positions, fields and timestamps.
+    assert.deepEqual(await getState(baseUrl, 1), board1Before);
+
+    // Cross-board targets are rejected in both directions and change nothing.
+    assertError(await call(baseUrl, 'PATCH', '/api/items/12', { beforeId: 1 }), 400, PLACEMENT_TARGET_ERROR);
+    assertError(await call(baseUrl, 'PATCH', '/api/items/1', { afterId: 19 }), 400, PLACEMENT_TARGET_ERROR);
+    assert.deepEqual(await getState(baseUrl, 1), board1Before);
+    assert.deepEqual(await getState(baseUrl, 2), board2);
+
+    // A relative placement on board 1 renumbers board 1's items only.
+    const beforeBoard1Move = await getState(baseUrl, 1);
+    res = expectJson(await call(baseUrl, 'PATCH', '/api/items/2', { beforeId: 1 }));
+    assert.equal(res.item.position, 0);
+    const board1After = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(board1After), [2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    assertRelativePlacement(beforeBoard1Move, board1After, 2);
+    assert.deepEqual(await getState(baseUrl, 2), board2);
+  });
+});
+
+test('append on lane change and explicit position semantics are unchanged by relative placement', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const initial = await getState(baseUrl, 1);
+
+    // Lane change without placement still appends at max + 1 and does not renumber.
+    let res = expectJson(await call(baseUrl, 'PATCH', '/api/items/1', { statusId: 2 }));
+    assert.equal(res.item.position, 11);
+    assert.equal(res.item.statusId, 2);
+    let state = await getState(baseUrl, 1);
+    assert.deepEqual(itemOrder(state), [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1]);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[2, 1], [3, 2], [4, 3], [5, 4], [6, 5], [7, 6], [8, 7], [9, 8], [10, 9], [11, 10], [1, 11]],
+    );
+    for (const original of initial.items) {
+      const current = findItem(state, original.id);
+      if (original.id === 1) continue;
+      assert.deepEqual(current, original); // other items keep positions, fields and timestamps
+    }
+    assert.notEqual(findItem(state, 1).updatedAt, findItem(initial, 1).updatedAt);
+    assert.deepEqual(state.board, initial.board);
+
+    // Explicit position still stores the value verbatim without renumbering anything.
+    res = expectJson(await call(baseUrl, 'PATCH', '/api/items/6', { position: 2.5 }));
+    assert.equal(res.item.position, 2.5);
+    state = await getState(baseUrl, 1);
+    assert.deepEqual(
+      state.items.map((item) => [item.id, item.position]),
+      [[2, 1], [3, 2], [6, 2.5], [4, 3], [5, 4], [7, 6], [8, 7], [9, 8], [10, 9], [11, 10], [1, 11]],
+    );
+    for (const original of initial.items) {
+      if (original.id === 1 || original.id === 6) continue;
+      assert.deepEqual(findItem(state, original.id), original);
+    }
   });
 });

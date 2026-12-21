@@ -487,6 +487,7 @@ export function createAppData() {
     collapsedRows: [],
     dragItemId: null,
     dragOverKey: '',
+    dragOverCard: null, // v1.4: null | { itemId: <target card id>, position: 'before' | 'after' }
     itemModal: blankItemModal(),
     boardModal: blankBoardModal(),
     inviteModal: blankInviteModal(),
@@ -929,6 +930,7 @@ export function createAppData() {
       this.collapsedRows = [];
       this.dragItemId = null;
       this.dragOverKey = '';
+      this.dragOverCard = null;
       this.itemModal = blankItemModal();
       this.boardModal = blankBoardModal();
       this.inviteModal = blankInviteModal();
@@ -2384,9 +2386,52 @@ export function createAppData() {
 
     /* ----------------------------- Drag & drop --------------------------- */
 
+    /**
+     * All current items in a lane (v1.4). Matches the row (kind 'none' → any,
+     * 'group' → groupId, 'status' → statusId, 'priority' → priority) and the
+     * lane column (kind 'status' → statusId, 'priority' → priority). Uses every
+     * current item (independent of search/filters/sort) and returns them in
+     * canonical order (position asc, id asc). Used for end-of-lane drops.
+     */
+    itemsInLane(row, column) {
+      const items = Array.isArray(this.items) ? this.items : [];
+      const rowKind = row && row.kind ? row.kind : 'none';
+      const rowValue = row ? row.value : null;
+      const columnKind = column && column.kind ? column.kind : null;
+      const columnValue = column ? column.value : null;
+      const matchesRow = (item) => {
+        if (rowKind === 'group') return sameId(item.groupId, rowValue);
+        if (rowKind === 'status') return sameId(item.statusId, rowValue);
+        if (rowKind === 'priority') return item.priority === rowValue;
+        return true; // 'none' (divide disabled) matches every row
+      };
+      const matchesColumn = (item) => {
+        if (columnKind === 'status') return sameId(item.statusId, columnValue);
+        if (columnKind === 'priority') return item.priority === columnValue;
+        return true; // missing/unknown column kind: row constraint only
+      };
+      return items.filter((item) => matchesRow(item) && matchesColumn(item)).sort(compareItemsByPosition);
+    },
+
+    /** Resolve the dragged item id from state, falling back to the drag payload. */
+    resolveDraggedItemId(event) {
+      let itemId = toId(this.dragItemId);
+      if (itemId == null && event && event.dataTransfer) {
+        try {
+          itemId = toId(event.dataTransfer.getData('text/plain'));
+        } catch {
+          itemId = null;
+        }
+      }
+      return itemId;
+    },
+
     onDragStart(event, item) {
       if (!item) return;
       this.dragItemId = item.id;
+      // A new drag never inherits a stale lane/card indicator (v1.4).
+      this.dragOverCard = null;
+      this.dragOverKey = '';
       if (event && event.dataTransfer) {
         try {
           event.dataTransfer.effectAllowed = 'move';
@@ -2404,11 +2449,14 @@ export function createAppData() {
     onDragEnd() {
       this.dragItemId = null;
       this.dragOverKey = '';
+      this.dragOverCard = null;
     },
 
     onDragOverLane(event, row, lane) {
       if (!lane || !lane.dropKey) return;
       this.dragOverKey = lane.dropKey;
+      // Hovering the lane background replaces any card insertion indicator (v1.4).
+      if (this.dragOverCard) this.dragOverCard = null;
       if (event && event.dataTransfer) {
         try {
           event.dataTransfer.dropEffect = 'move';
@@ -2429,51 +2477,150 @@ export function createAppData() {
       this.dragOverKey = '';
     },
 
-    async onDropLane(event, row, lane) {
-      // Resolve the dragged item before clearing drag state (dragend fires right after drop).
-      let itemId = toId(this.dragItemId);
-      if (itemId == null && event && event.dataTransfer) {
-        try {
-          itemId = toId(event.dataTransfer.getData('text/plain'));
-        } catch {
-          itemId = null;
-        }
+    /**
+     * Hovering a card while dragging shows a before/after insertion indicator.
+     * 'before' when the pointer is above the card's vertical midpoint, else
+     * 'after'. Ignored without an active card drag, for the dragged card itself
+     * and for unknown targets. The lane highlight is replaced by the card
+     * indicator; state is only written when the target/side actually changes.
+     */
+    onCardDragOver(event, targetItem) {
+      if (!targetItem) return;
+      const draggedId = toId(this.dragItemId);
+      if (draggedId == null) return; // not dragging a card
+      const targetId = toId(targetItem.id);
+      if (targetId == null) return;
+      if (sameId(targetId, draggedId)) return; // hovering the dragged card itself
+      const position = cardDropPosition(event, targetItem, 'before');
+      if (this.dragOverKey) this.dragOverKey = ''; // no lane highlight while over a card
+      const current = this.dragOverCard;
+      if (current && sameId(current.itemId, targetId) && current.position === position) return; // unchanged
+      this.dragOverCard = { itemId: targetId, position };
+    },
+
+    /** Leaving a card clears its indicator unless the pointer only moved onto a child of the card. */
+    onCardDragLeave(event, targetItem) {
+      if (!targetItem || !this.dragOverCard) return;
+      if (!sameId(this.dragOverCard.itemId, targetItem.id)) return;
+      const related = event ? event.relatedTarget : null;
+      const target = event ? event.currentTarget : null;
+      // Moving onto a child of the card is not leaving the card.
+      if (related && target && typeof target.contains === 'function' && target.contains(related)) return;
+      this.dragOverCard = null;
+    },
+
+    /**
+     * Drop on a card: place the dragged card immediately before/after the target
+     * card, moving it into the target's lane/row when the grouping differs.
+     * Relative placement renumbers the whole board, so the board payload is
+     * refreshed afterwards (keeping filters/view/collapsed/sidebar, while a
+     * non-default sort switches to Default so the manual order is visible).
+     */
+    async onCardDrop(event, targetItem, row, lane) {
+      const draggedId = this.resolveDraggedItemId(event);
+      const targetId = targetItem ? toId(targetItem.id) : null;
+
+      // Side: use the hover indicator when it matches this card, otherwise the
+      // pointer position relative to the card's midpoint ('before' without geometry).
+      const hover = this.dragOverCard;
+      let side = 'before';
+      if (hover && targetId != null && sameId(hover.itemId, targetId) && (hover.position === 'before' || hover.position === 'after')) {
+        side = hover.position;
+      } else if (targetItem) {
+        side = cardDropPosition(event, targetItem, 'before');
       }
+
+      // Clear drag visuals/state before awaiting the round-trip.
       this.dragItemId = null;
       this.dragOverKey = '';
-      if (itemId == null || !row || !lane || !lane.column) return;
-      const item = this.itemById(itemId);
-      if (!item) return;
+      this.dragOverCard = null;
 
-      const column = lane.column;
-      const targetGroupId = row.kind === 'group' ? toId(row.value) : toId(item.groupId);
-      let targetStatusId;
-      if (column.kind === 'status') targetStatusId = toId(column.value);
-      else if (row.kind === 'status') targetStatusId = toId(row.value);
-      else targetStatusId = toId(item.statusId);
-      let targetPriority;
-      if (column.kind === 'priority') targetPriority = column.value;
-      else if (row.kind === 'priority') targetPriority = row.value;
-      else targetPriority = item.priority;
+      if (draggedId == null || targetId == null || !targetItem) return; // nothing dragged / no target
+      if (sameId(draggedId, targetId)) return; // dropped onto itself: no-op
+      const item = this.itemById(draggedId);
+      if (!item) return; // dragged item no longer exists
 
-      // Only the fields that actually change are sent; no `position`, so the
-      // API appends the item to the end of the target lane/board order.
-      const patch = {};
-      if (targetGroupId != null && !sameId(targetGroupId, item.groupId)) patch.groupId = targetGroupId;
-      if (targetStatusId != null && !sameId(targetStatusId, item.statusId)) patch.statusId = targetStatusId;
-      if (targetPriority != null && targetPriority !== item.priority) patch.priority = targetPriority;
-      if (Object.keys(patch).length === 0) return; // dropped back where it already lives
+      // Only the grouping fields that actually change PLUS the relative placement.
+      const patch = dropTargetGrouping(item, row, lane);
+      if (side === 'before') patch.beforeId = targetId;
+      else patch.afterId = targetId;
 
       try {
-        const res = await api.patch(`/api/items/${itemId}`, patch);
+        const res = await api.patch(`/api/items/${draggedId}`, patch);
         if (!res || !res.item) throw new Error('The server returned an unexpected response.');
-        this.replaceItem(res.item);
+        // A manual reorder is only visible in Default sort.
+        if (this.sortBy !== 'default') this.sortBy = 'default';
+        await this.reloadBoardState(); // the API renumbered positions across the board
       } catch (error) {
-        this.showToast(toErrorMessage(error, 'Could not move that item. Please try again.'), 'error');
+        this.showToast(toErrorMessage(error, 'Could not reorder that item. Please try again.'), 'error');
         await this.reloadBoardState();
       } finally {
         this.dragItemId = null;
         this.dragOverKey = '';
+        this.dragOverCard = null;
+      }
+    },
+
+    /**
+     * Drop on a lane background.
+     *  - Grouping differs (another lane/row): append to the target lane, exactly
+     *    as before (PATCH only the changed grouping fields, then replaceItem).
+     *  - Same lane/row: reorder the card to the END of that lane using
+     *    `{ afterId: <last other card in the lane> }`, switching to Default sort
+     *    and refreshing the board payload. A lane with only that card, or a card
+     *    that is already last, is a no-op (no request).
+     */
+    async onDropLane(event, row, lane) {
+      // Resolve the dragged item before clearing drag state (dragend fires right after drop).
+      const itemId = this.resolveDraggedItemId(event);
+      this.dragItemId = null;
+      this.dragOverKey = '';
+      this.dragOverCard = null;
+      if (itemId == null || !row || !lane || !lane.column) return;
+      const item = this.itemById(itemId);
+      if (!item) return;
+
+      // Only the grouping fields that actually change are sent (same rules as before).
+      const patch = dropTargetGrouping(item, row, lane);
+
+      if (Object.keys(patch).length > 0) {
+        // Moving between groups/lanes: no placement is sent, so the API appends
+        // the item to the end of the board order (which is the end of the target lane).
+        try {
+          const res = await api.patch(`/api/items/${itemId}`, patch);
+          if (!res || !res.item) throw new Error('The server returned an unexpected response.');
+          this.replaceItem(res.item);
+        } catch (error) {
+          this.showToast(toErrorMessage(error, 'Could not move that item. Please try again.'), 'error');
+          await this.reloadBoardState();
+        } finally {
+          this.dragItemId = null;
+          this.dragOverKey = '';
+          this.dragOverCard = null;
+        }
+        return;
+      }
+
+      // Same lane/row: dropping on the lane background moves the card to the end of the lane.
+      const laneItems = this.itemsInLane(row, lane.column);
+      if (laneItems.length <= 1) return; // the only card in this lane: nothing to reorder
+      const lastItem = laneItems[laneItems.length - 1];
+      if (!lastItem || sameId(lastItem.id, item.id)) return; // already at the end: no-op
+      const targetId = toId(lastItem.id);
+      if (targetId == null) return;
+      try {
+        const res = await api.patch(`/api/items/${itemId}`, { afterId: targetId });
+        if (!res || !res.item) throw new Error('The server returned an unexpected response.');
+        // A manual reorder is only visible in Default sort.
+        if (this.sortBy !== 'default') this.sortBy = 'default';
+        await this.reloadBoardState(); // the API renumbered positions across the board
+      } catch (error) {
+        this.showToast(toErrorMessage(error, 'Could not reorder that item. Please try again.'), 'error');
+        await this.reloadBoardState();
+      } finally {
+        this.dragItemId = null;
+        this.dragOverKey = '';
+        this.dragOverCard = null;
       }
     },
   };
@@ -2488,6 +2635,65 @@ function laneMatchesColumn(item, column) {
   if (!item || !column) return false;
   if (column.kind === 'priority') return item.priority === column.value;
   return sameId(item.statusId, column.value);
+}
+
+/**
+ * Grouping fields that change when an item is dropped on a lane (row + column),
+ * shared by the lane-background and card drop handlers (v1.4). Mirrors the
+ * original drop rules: group comes from a group row, status from a status lane
+ * (else a status row), priority from a priority lane (else a priority row).
+ * A missing row/lane leaves that field unchanged, so only real changes are sent.
+ */
+function dropTargetGrouping(item, row, lane) {
+  if (!item) return {};
+  const rowKind = row && row.kind ? row.kind : 'none';
+  const column = lane && lane.column ? lane.column : null;
+  const targetGroupId = rowKind === 'group' ? toId(row.value) : toId(item.groupId);
+  let targetStatusId;
+  if (column && column.kind === 'status') targetStatusId = toId(column.value);
+  else if (rowKind === 'status') targetStatusId = toId(row.value);
+  else targetStatusId = toId(item.statusId);
+  let targetPriority;
+  if (column && column.kind === 'priority') targetPriority = column.value;
+  else if (rowKind === 'priority') targetPriority = row.value;
+  else targetPriority = item.priority;
+  const patch = {};
+  if (targetGroupId != null && !sameId(targetGroupId, item.groupId)) patch.groupId = targetGroupId;
+  if (targetStatusId != null && !sameId(targetStatusId, item.statusId)) patch.statusId = targetStatusId;
+  if (targetPriority != null && targetPriority !== item.priority) patch.priority = targetPriority;
+  return patch;
+}
+
+/**
+ * 'before' or 'after' for a card hover/drop: compares the pointer's clientY to
+ * the vertical midpoint of the card element. Geometry comes from
+ * `event.currentTarget` (the card the handler is bound to) or, for synthetic
+ * events without a target element, the rendered card found by its data
+ * attribute. Returns `fallback` when no geometry is available.
+ */
+function cardDropPosition(event, item, fallback = 'before') {
+  if (!event) return fallback;
+  const rawY = event.clientY;
+  const clientY = rawY == null || rawY === '' ? NaN : Number(rawY);
+  if (!Number.isFinite(clientY)) return fallback;
+  let el = event.currentTarget && typeof event.currentTarget.getBoundingClientRect === 'function' ? event.currentTarget : null;
+  if (!el && typeof document !== 'undefined' && document && typeof document.querySelector === 'function' && item && item.id != null) {
+    try {
+      el = document.querySelector(`[data-testid="item-card"][data-item-id="${String(item.id).replace(/"/g, '\\"')}"]`);
+    } catch {
+      el = null;
+    }
+  }
+  if (!el || typeof el.getBoundingClientRect !== 'function') return fallback;
+  try {
+    const rect = el.getBoundingClientRect();
+    const top = Number(rect && rect.top);
+    const bottom = Number(rect && rect.bottom);
+    if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom <= top) return fallback;
+    return clientY < (top + bottom) / 2 ? 'before' : 'after';
+  } catch {
+    return fallback;
+  }
 }
 
 /* -------------------------------------------------------------------------- */

@@ -14,6 +14,7 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 
 - **Tablero Kanban agrupado** como en la referencia: grupos *Feb Week 1* / *Feb Week 2* con barra de distribución de colores, y carriles de estado *Gathering ingredients*, *Baking*, *Packing*, *Delivered*, *Stuck*.
 - **Arrastrar y soltar** tarjetas entre carriles y grupos para cambiar su estado, grupo o prioridad. Los cambios se guardan en SQLite al instante.
+- **Reordenar tarjetas**: arrastra una tarjeta y suéltala en la mitad superior/inferior de otra para insertarla antes o después (en el mismo carril o en otro). Si la sueltas sobre el fondo de un carril, se mueve al final. El orden se guarda en SQLite y sobrevive recargas; si hay un **Sort** activo, al reordenar pasa automáticamente a *Default* para que veas tu orden manual.
 - **Crear, editar y eliminar items**: nombre, grupo, estado, prioridad, cantidad, fecha de entrega, responsables y notas. También puedes añadir un item desde el botón **+ Add item** de cada carril (se precarga el grupo/estado/prioridad de ese carril).
 - **Vistas**: *Main Table*, *Dashboard*, *Group By Status*, *Grouped by Date* y *Kanban*. Todas usan los mismos datos y respetan la búsqueda y los filtros.
 - **Buscar, filtrar y ordenar**: búsqueda de texto, filtro por persona, estado, prioridad y grupo; orden por nombre, fecha de entrega, prioridad o posición.
@@ -32,7 +33,7 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 
 ![Dashboard](screenshots/07-dashboard.png)
 
-Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png) · [gestión de equipo](screenshots/17-team-modal.png) · [edición inline](screenshots/18-team-edit-inline.png) · [confirmar eliminación](screenshots/19-remove-teammate-confirm.png) · [actividad del item](screenshots/20-item-activity.png) · [fases y columnas](screenshots/21-structure-modal.png) · [editar fase/columna](screenshots/22-structure-edit.png) · [confirmar borrado de columna](screenshots/23-structure-delete-confirm.png) · [fases y columnas en móvil](screenshots/24-structure-mobile.png) · [error de nombre duplicado](screenshots/25-structure-duplicate-error.png) · [modal con muchas fases/columnas](screenshots/26-structure-tall-modal.png) · [tablet 768](screenshots/27-structure-tablet-768.png) · [tablero tras los cambios](screenshots/28-board-after-structure-changes.png).
+Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png) · [gestión de equipo](screenshots/17-team-modal.png) · [edición inline](screenshots/18-team-edit-inline.png) · [confirmar eliminación](screenshots/19-remove-teammate-confirm.png) · [actividad del item](screenshots/20-item-activity.png) · [fases y columnas](screenshots/21-structure-modal.png) · [editar fase/columna](screenshots/22-structure-edit.png) · [confirmar borrado de columna](screenshots/23-structure-delete-confirm.png) · [fases y columnas en móvil](screenshots/24-structure-mobile.png) · [error de nombre duplicado](screenshots/25-structure-duplicate-error.png) · [modal con muchas fases/columnas](screenshots/26-structure-tall-modal.png) · [tablet 768](screenshots/27-structure-tablet-768.png) · [tablero tras los cambios](screenshots/28-board-after-structure-changes.png) · [indicador de reordenar](screenshots/29-reorder-drop-indicator.png) · [drop sobre el fondo del carril](screenshots/30-reorder-drop-on-lane.png) · [indicador en móvil](screenshots/31-reorder-mobile-indicator.png).
 
 ### Datos de ejemplo
 
@@ -54,6 +55,16 @@ Personas: Ruby Lancaster, Miles Whitaker, Grace Holloway, Finn Wallace, Nora Win
 5. Pulsa **Done**. El tablero, las vistas Table/Dashboard y los selects de **Kanban Column** / **Divide by** se actualizan al instante.
 
 Las **prioridades** (High/Medium/Low) son fijas; las columnas del Kanban pueden ser *Status* (tus columnas personalizadas) o *Priority*. Los nombres de fases/columnas son únicos por tablero y tipo (máx. 60 caracteres); los colores se eligen de la paleta de 10.
+
+### Cómo reordenar tarjetas
+
+![Reordenar tarjetas](screenshots/29-reorder-drop-indicator.png)
+
+1. En la vista **Kanban**, arrastra una tarjeta por su cuerpo (el título y los iconos siguen siendo clicables).
+2. Suéltala en la **mitad superior** o **inferior** de otra tarjeta: verás una barra azul con un punto indicando si quedará **antes** o **después**. Funciona dentro del mismo carril y también al mover a otro carril/fase.
+3. Si la sueltas sobre el **fondo del carril** (fuera de una tarjeta), se mueve al final de ese carril. Si la sueltas en un carril distinto, se añade al final.
+4. El orden se guarda en SQLite y se mantiene al recargar. Si tenías un **Sort** activo, al reordenar manualmente pasa a *Default* para que el orden elegido sea visible.
+5. En pantallas táctiles el drag & drop HTML5 puede no estar disponible; el resto de acciones siguen funcionando.
 
 ### Cómo editar colaboradores
 
@@ -95,10 +106,10 @@ La base de datos se crea y se siembra automáticamente la primera vez. Los datos
 ## Tests
 
 ```bash
-pnpm test          # API + SQLite (32) + lógica Alpine (39)  -> 71 tests, base en memoria
+pnpm test          # API + SQLite (38) + lógica Alpine (44)  -> 82 tests, base en memoria
 pnpm test:api      # solo API/SQLite  -> tests/api.test.js
 pnpm test:client   # solo lógica cliente -> src/client/__tests__/app.test.mjs
-pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (26 checks)
+pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (27 checks)
 pnpm screenshot    # Capturas de QA en screenshots/
 ```
 
@@ -112,7 +123,7 @@ El repo está conectado a GitHub Actions y a CodeQL. En cada push/PR a `main` (o
 
 | Workflow | Qué hace |
 | --- | --- |
-| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 71 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 26 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
+| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 82 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 27 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
 | **CodeQL** · [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) | Análisis estático de JavaScript/TypeScript; publica resultados en **Security → Code scanning alerts**. |
 
 - Runs de QA: https://github.com/pajaro5/boardly/actions/workflows/qa.yml
@@ -146,8 +157,8 @@ scripts/
   build.mjs               Tailwind CLI + esbuild
   screenshot.mjs          Capturas con Chrome headless
 tests/
-  api.test.js             Tests de API + SQLite (32 tests)
-  e2e.mjs                 Flujo completo de UI con Playwright (26 checks)
+  api.test.js             Tests de API + SQLite (38 tests)
+  e2e.mjs                 Flujo completo de UI con Playwright (27 checks)
 docs/CONTRACT.md          Contrato de API, datos y estado/acciones Alpine
 .github/workflows/        QA (Actions) y CodeQL (code scanning)
 pnpm-workspace.yaml       Aprobaciones de build scripts para pnpm 11
@@ -173,7 +184,7 @@ La app usa una API JSON local. Resumen:
 | `GET` / `POST` | `/api/people` | Lista / invita personas. |
 | `POST` | `/api/reset` | Restaura los datos demo. |
 
-Además, las fases y columnas tienen sus propios endpoints (todos devuelven el estado completo del tablero): `POST/PATCH/DELETE /api/boards/:id/groups[/:groupId]`, `POST /api/boards/:id/groups/order` con `{ groupIds }`, y los equivalentes `/statuses`, `/statuses/:statusId` y `/statuses/order` con `{ statusIds }`.
+Además, las fases y columnas tienen sus propios endpoints (todos devuelven el estado completo del tablero): `POST/PATCH/DELETE /api/boards/:id/groups[/:groupId]`, `POST /api/boards/:id/groups/order` con `{ groupIds }`, y los equivalentes `/statuses`, `/statuses/:statusId` y `/statuses/order` con `{ statusIds }`. Para reordenar tarjetas, `PATCH /api/items/:id` acepta opcionalmente `beforeId` o `afterId` (coloca el item justo antes/después de otra tarjeta del mismo tablero y renumera las posiciones 0..N-1); no se combina con `position` ni con ambos ids.
 
 Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. Si se supera el límite de peticiones (1000/minuto por IP por defecto) la respuesta es `429` con `{ "error": "Too many requests…" }` y cabeceras `RateLimit`/`RateLimit-Policy`. El detalle completo de payloads, validaciones y semántica está en [`docs/CONTRACT.md`](docs/CONTRACT.md).
 
@@ -192,7 +203,7 @@ Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. Si se s
 - App local de un solo usuario: sin autenticación, permisos ni colaboración en tiempo real.
 - No hay hilo de comentarios tipo monday: el icono de nota abre las **Notes** del item y el de actividad muestra **Activity** con creado / última actualización (no un historial detallado de cada cambio).
 - Las **prioridades** (High/Medium/Low) y los campos de un item son fijos (título, cantidad, fecha, estado, prioridad, responsables, notas); no hay campos personalizados. Las fases y columnas sí se pueden crear, renombrar, recolorear, reordenar y eliminar.
-- No se pueden reordenar tarjetas dentro del mismo carril (el drag & drop mueve entre carriles/grupos); el orden de los items es por posición.
+- La reordenación de tarjetas es solo por drag & drop (no hay botones de subir/bajar ni atajos de teclado para mover tarjetas). En pantallas táctiles el drag & drop HTML5 puede no funcionar en todos los navegadores móviles.
 - No se han incluido *Integrate* ni *Automate* de monday.com; el foco es la gestión Kanban.
 - Las vistas son fijas (no se pueden crear vistas personalizadas).
 - La edición es por modal; la tabla no tiene edición inline.

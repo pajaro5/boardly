@@ -349,7 +349,7 @@
                         </header>
                         <div class="lane-body">
                           <template x-for="item in lane.items" :key="item.id">
-                            <article class="item-card" data-testid="item-card" :data-item-id="item.id" :class="{ 'is-dragging': dragItemId === item.id }" draggable="true" @dragstart.stop="onDragStart($event, item)" @dragend="onDragEnd()" @click="openEditItem(item)">
+                            <article class="item-card" data-testid="item-card" :data-item-id="item.id" :class="{ 'is-dragging': dragItemId === item.id, 'is-drop-before': dragOverCard && dragOverCard.itemId === item.id && dragOverCard.position === 'before', 'is-drop-after': dragOverCard && dragOverCard.itemId === item.id && dragOverCard.position === 'after' }" draggable="true" @dragstart.stop="onDragStart($event, item)" @dragend="onDragEnd()" @dragover.stop.prevent="onCardDragOver($event, item)" @dragleave="onCardDragLeave($event, item)" @drop.stop.prevent="onCardDrop($event, item, row, lane)" @click="openEditItem(item)">
                               <h3 class="item-title"><button class="item-title-btn" type="button" @click.stop="openEditItem(item)" x-text="item.title"></button></h3>
                               <div class="chips" x-show="item.quantity">
                                 <span class="chip chip-qty" x-show="item.quantity">
@@ -737,7 +737,7 @@
               </div>
 
               <div class="settings-divider"></div>
-              <p class="settings-note">Drag a card onto another lane to move it. Change <strong>Kanban Column</strong> or <strong>Divide by</strong> to reshape this view.</p>
+              <p class="settings-note">Drag a card onto another lane to move it, or drop it between cards to reorder. Change <strong>Kanban Column</strong> or <strong>Divide by</strong> to reshape this view.</p>
               </div>
             </section>
 
@@ -754,7 +754,7 @@
               <div class="settings-tip-icon"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
               <div>
                 <h3 class="settings-tip-title">Quick tip</h3>
-                <p class="settings-tip-text">Click any card to edit its details. Use the <strong>Add item</strong> button at the bottom of a lane to drop a task exactly where it belongs.</p>
+                <p class="settings-tip-text">Click any card to edit it. Drag a card between cards to reorder, or onto a lane to move it to the end.</p>
               </div>
             </section>
 

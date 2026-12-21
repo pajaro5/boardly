@@ -352,22 +352,56 @@ function fakeDataTransfer() {
   };
 }
 
-/** Patch helper mirroring the backend's item-move/append semantics. */
+/**
+ * Patch helper mirroring the backend's item PATCH semantics:
+ *  - v1.3 append rule: a changed grouping field without `position` appends;
+ *  - v1.4 relative placement (`beforeId`/`afterId`): apply the other fields,
+ *    insert the item relative to the target in the global order and renumber
+ *    every board item to 0..N-1 (only the patched item's updatedAt changes).
+ */
 function applyItemPatch(state, itemId, body, options = {}) {
   if (options.fail) return options.fail;
-  const item = state.payloads[options.boardId || 1]?.items.find((entry) => entry.id === itemId);
+  const payload = state.payloads[options.boardId || 1];
+  const item = payload && payload.items.find((entry) => entry.id === itemId);
   if (!item) return fail(404, 'Item not found.');
-  const groupingKeys = ['statusId', 'groupId', 'priority'];
-  const changedGrouping = groupingKeys.some((key) => key in body && body[key] !== item[key]);
+  const { beforeId, afterId, ...fields } = body || {};
+  const wantsBefore = beforeId !== undefined;
+  const wantsAfter = afterId !== undefined;
   const previousPosition = item.position;
-  Object.assign(item, body);
-  // Like the real API: assigneeIds replaces the set and the assignees array follows it.
-  if (Array.isArray(body.assigneeIds)) {
-    item.assigneeIds = body.assigneeIds.slice();
-    item.assignees = body.assigneeIds.map((id) => PEOPLE.find((entry) => entry.id === id)).filter(Boolean).map((entry) => ({ ...entry }));
+  const applyOtherFields = () => {
+    Object.assign(item, fields);
+    // Like the real API: assigneeIds replaces the set and the assignees array follows it.
+    if (Array.isArray(fields.assigneeIds)) {
+      item.assigneeIds = fields.assigneeIds.slice();
+      item.assignees = fields.assigneeIds.map((id) => PEOPLE.find((entry) => entry.id === id)).filter(Boolean).map((entry) => ({ ...entry }));
+    }
+  };
+
+  if (wantsBefore || wantsAfter) {
+    // --- v1.4 relative placement (mirrors the API validation + renumbering) ---
+    if (wantsBefore && wantsAfter) return fail(400, 'Specify either beforeId or afterId, not both.');
+    if (fields.position !== undefined) return fail(400, 'Position cannot be combined with beforeId or afterId.');
+    const targetId = wantsBefore ? beforeId : afterId;
+    const validTarget = Number.isInteger(targetId) && targetId > 0 && targetId !== itemId && payload.items.some((entry) => entry.id === targetId);
+    if (!validTarget) return fail(400, 'Placement target must be another item on the same board.');
+    applyOtherFields();
+    const ordered = payload.items.slice().sort((a, b) => a.position - b.position || a.id - b.id);
+    const without = ordered.filter((entry) => entry.id !== itemId);
+    const targetIndex = without.findIndex((entry) => entry.id === targetId);
+    without.splice(wantsBefore ? targetIndex : targetIndex + 1, 0, item);
+    without.forEach((entry, index) => {
+      entry.position = index;
+    });
+    item.updatedAt = '2027-01-13T09:00:00.000Z';
+    return { item: structuredClone(item), previousPosition };
   }
-  if (changedGrouping && body.position === undefined) {
-    const max = Math.max(...state.payloads[options.boardId || 1].items.map((entry) => entry.position));
+
+  // --- existing grouping-append / plain-field semantics ---
+  const groupingKeys = ['statusId', 'groupId', 'priority'];
+  const changedGrouping = groupingKeys.some((key) => key in fields && fields[key] !== item[key]);
+  applyOtherFields();
+  if (changedGrouping && fields.position === undefined) {
+    const max = Math.max(...payload.items.map((entry) => entry.position));
     item.position = max + 1;
   }
   item.updatedAt = '2027-01-13T09:00:00.000Z';
@@ -2165,6 +2199,7 @@ test('drag & drop: target computation for every lane/row combination, append sem
   app.onDragEnd();
   assert.equal(app.dragItemId, null);
   assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
 
   // --- status lane move: only statusId changes, no position sent → backend appends ---
   app.onDragStart({ dataTransfer: dt }, app.items[0]); // Alpha: status 1 → 4
@@ -2183,14 +2218,15 @@ test('drag & drop: target computation for every lane/row combination, append sem
   assert.equal(rowByKey('group-1').lanes[3].items.some((entry) => entry.id === 1), true);
   assert.equal(rowByKey('group-1').lanes[0].items.some((entry) => entry.id === 1), false);
 
-  // --- dropping onto the lane the item already lives in is a no-op ---
+  // --- same-lane background drop when the card is ALREADY LAST in the lane is a no-op (v1.4) ---
   const patchesBeforeNoop = itemPatches().length;
   app.onDragStart({ dataTransfer: dt }, moved);
   const row1b = rowByKey('group-1');
-  await app.onDropLane({ dataTransfer: dt }, row1b, row1b.lanes[3]);
-  assert.equal(itemPatches().length, patchesBeforeNoop, 'no PATCH when nothing changes');
+  await app.onDropLane({ dataTransfer: dt }, row1b, row1b.lanes[3]); // Delivered: [Epsilon, Alpha] → Alpha is last
+  assert.equal(itemPatches().length, patchesBeforeNoop, 'no PATCH when the card is already at the end of the lane');
   assert.equal(app.dragItemId, null);
   assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
 
   // --- multi-field move: group-2 → group-1 AND Packing → Baking on item 8 (Theta) ---
   app.onDragStart({ dataTransfer: dt }, app.items.find((entry) => entry.id === 8));
@@ -2288,6 +2324,638 @@ test('drag & drop: target computation for every lane/row combination, append sem
   assert.equal(app.dragItemId, null);
   assert.equal(app.dragOverKey, '');
   state.failMove = null;
+});
+
+/* -------------------------------------------------------------------------- */
+/* v1.4 — Reorder cards: card hover/drop, end-of-lane drops, itemsInLane       */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Fake item-PATCH server for the v1.4 DnD tests. Routes for items 1..8 use
+ * `applyItemPatch` (append + relative placement/reorder semantics).
+ * `state.failPatch = { status, error }` forces an error response.
+ */
+function makeCardServer(initial = board1Payload()) {
+  const state = { payload: initial, failPatch: null };
+  state.payloads = { 1: state.payload };
+  const routes = {
+    'GET /api/boards': () => ({ boards: [] }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+  };
+  for (let id = 1; id <= 8; id += 1) {
+    routes[`PATCH /api/items/${id}`] = ({ body }) => {
+      if (state.failPatch) return fail(state.failPatch.status || 500, state.failPatch.error);
+      return applyItemPatch(state, id, body);
+    };
+  }
+  return { state, routes };
+}
+
+async function bootCards(t) {
+  const { state, routes } = makeCardServer();
+  const booted = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  booted.state = state;
+  booted.routes = routes;
+  await booted.app.loadBoard(1);
+  return booted;
+}
+
+/**
+ * Synthetic drop/hover event for a card: cards are laid out in 80px-tall rows
+ * starting at `cardId * 100`, so target card N spans [N*100, N*100+80) with its
+ * vertical midpoint at N*100+40.
+ */
+const cardOver = (cardId, clientY) => ({
+  clientY,
+  currentTarget: { getBoundingClientRect: () => ({ top: cardId * 100, bottom: cardId * 100 + 80, height: 80 }) },
+});
+
+test('v1.4 itemsInLane: row/column combinations, position order, independent of filters/sort', async (t) => {
+  const { app } = await bootCards(t);
+  const lane = (rowKind, rowValue, column) => app.itemsInLane({ kind: rowKind, value: rowValue }, column).map((item) => item.id);
+  const status = (value) => ({ kind: 'status', value });
+  const priority = (value) => ({ kind: 'priority', value });
+
+  // Group row + status columns (default Kanban view).
+  assert.deepEqual(lane('group', 1, status(1)), [1]);
+  assert.deepEqual(lane('group', 1, status(2)), [2, 3]);
+  assert.deepEqual(lane('group', 1, status(3)), [4]);
+  assert.deepEqual(lane('group', 1, status(4)), [5]);
+  assert.deepEqual(lane('group', 1, status(5)), [], 'empty lane → []');
+  assert.deepEqual(lane('group', 2, status(1)), [6]);
+  assert.deepEqual(lane('group', 2, status(2)), [7]);
+  assert.deepEqual(lane('group', 2, status(3)), [8]);
+  assert.deepEqual(lane('group', 2, status(4)), []);
+  // No column constraint → every item of the group, in position order.
+  assert.deepEqual(lane('group', 1, null), [1, 2, 3, 4, 5]);
+  assert.deepEqual(lane('group', 2, undefined), [6, 7, 8]);
+
+  // 'none' row (divide disabled) + status column → the whole column.
+  assert.deepEqual(lane('none', null, status(1)), [1, 6]);
+  assert.deepEqual(lane('none', null, status(2)), [2, 3, 7]);
+  assert.deepEqual(lane('none', null, status(5)), []);
+  // 'none' row + priority column (divide off, Kanban column = Priority).
+  assert.deepEqual(lane('none', null, priority('High')), [1, 2]);
+  assert.deepEqual(lane('none', null, priority('Medium')), [3, 4, 6, 8]);
+  assert.deepEqual(lane('none', null, priority('Low')), [5, 7]);
+
+  // Status row + priority column (divide by Status, Kanban column = Priority).
+  assert.deepEqual(lane('status', 1, priority('High')), [1]);
+  assert.deepEqual(lane('status', 1, priority('Medium')), [6]);
+  assert.deepEqual(lane('status', 2, priority('High')), [2]);
+  assert.deepEqual(lane('status', 2, priority('Medium')), [3]);
+  assert.deepEqual(lane('status', 2, priority('Low')), [7]);
+  assert.deepEqual(lane('status', 5, priority('High')), [], 'empty row/lane → []');
+  assert.deepEqual(lane('status', 5, priority('Low')), []);
+
+  // Priority row + status column (divide by Priority, Kanban column = Status).
+  assert.deepEqual(lane('priority', 'High', status(1)), [1]);
+  assert.deepEqual(lane('priority', 'High', status(2)), [2]);
+  assert.deepEqual(lane('priority', 'Medium', status(2)), [3]);
+  assert.deepEqual(lane('priority', 'Medium', status(3)), [4, 8]);
+  assert.deepEqual(lane('priority', 'Low', status(4)), [5]);
+  assert.deepEqual(lane('priority', 'Low', status(2)), [7]);
+  assert.deepEqual(lane('priority', 'Low', status(1)), []);
+
+  // Group row + priority column (divide by Group, Kanban column = Priority).
+  assert.deepEqual(lane('group', 1, priority('High')), [1, 2]);
+  assert.deepEqual(lane('group', 1, priority('Medium')), [3, 4]);
+  assert.deepEqual(lane('group', 1, priority('Low')), [5]);
+  assert.deepEqual(lane('group', 2, priority('Low')), [7]);
+  assert.deepEqual(lane('group', 2, priority('High')), []);
+
+  // Independent of search, filters, sort and view: always every current item.
+  app.search = 'theta';
+  app.toggleStatusFilter(3);
+  app.toggleGroupFilter(2);
+  app.togglePriorityFilter('Medium');
+  app.sortBy = 'title-desc';
+  app.view = 'by-date';
+  assert.deepEqual(lane('group', 1, status(2)), [2, 3], 'search/filters/sort do not affect itemsInLane');
+  assert.deepEqual(lane('group', 2, status(3)), [8]);
+  assert.deepEqual(lane('none', null, priority('Low')), [5, 7]);
+  assert.notDeepEqual(app.filteredItems.map((item) => item.id), [1, 2, 3, 4, 5, 6, 7, 8], 'the filtered view itself is narrower');
+
+  // Even if the items array were out of order, the helper returns position order.
+  const original = app.items;
+  app.items = original.slice().reverse();
+  assert.deepEqual(lane('none', null, status(2)), [2, 3, 7], 'always position asc (id asc)');
+  app.items = original;
+
+  // Unknown/missing row falls back to "any row"; unknown column kind only applies the row constraint.
+  assert.deepEqual(lane(undefined, null, status(4)), [5]);
+  assert.deepEqual(app.itemsInLane({ kind: 'none' }, { kind: 'mystery', value: 1 }).map((item) => item.id), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(app.itemsInLane(null, null).map((item) => item.id), [1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test('v1.4 card hover: onCardDragOver midpoint logic, no-churn, lane highlight replaced, onCardDragLeave, drag-state clearing', async (t) => {
+  const { app } = await bootCards(t);
+  const dt = fakeDataTransfer();
+  const byId = (id) => app.items.find((item) => item.id === id);
+  const card3 = byId(3); // geometry [300, 380), midpoint 340
+  const card2 = byId(2); // geometry [200, 280), midpoint 240
+
+  // No drag in progress → hovers are ignored.
+  app.onCardDragOver(cardOver(3, 310), card3);
+  assert.equal(app.dragOverCard, null);
+
+  // onDragStart clears stale over-card/over-lane indicators.
+  app.dragOverCard = { itemId: 5, position: 'after' };
+  app.dragOverKey = 'group-1::status-1';
+  app.onDragStart({ dataTransfer: dt }, byId(4)); // dragging Delta (id 4)
+  assert.equal(app.dragItemId, 4);
+  assert.equal(app.dragOverCard, null, 'onDragStart clears dragOverCard');
+  assert.equal(app.dragOverKey, '', 'onDragStart clears dragOverKey');
+
+  // Above the midpoint → 'before'; the lane highlight is cleared when a card takes over.
+  app.dragOverKey = 'group-1::status-2';
+  app.onCardDragOver(cardOver(3, 310), card3);
+  assert.deepEqual(app.dragOverCard, { itemId: 3, position: 'before' });
+  assert.equal(app.dragOverKey, '', 'card hover clears the lane highlight');
+
+  // Same target + same side again → same state object (no churn on every dragover).
+  const firstRef = app.dragOverCard;
+  app.onCardDragOver(cardOver(3, 320), card3);
+  assert.equal(app.dragOverCard, firstRef, 'unchanged hover keeps the same dragOverCard object');
+
+  // Below the midpoint → 'after' for the same target (new state object).
+  app.onCardDragOver(cardOver(3, 380), card3);
+  assert.deepEqual(app.dragOverCard, { itemId: 3, position: 'after' });
+  assert.notEqual(app.dragOverCard, firstRef);
+
+  // Exactly on the midpoint is not "above" → 'after'.
+  app.onCardDragOver(cardOver(2, 240), card2);
+  assert.deepEqual(app.dragOverCard, { itemId: 2, position: 'after' });
+
+  // Hovering the dragged card itself is ignored (the existing indicator stays).
+  app.onCardDragOver(cardOver(4, 410), byId(4));
+  assert.deepEqual(app.dragOverCard, { itemId: 2, position: 'after' });
+
+  // Unknown / missing targets are ignored.
+  app.onCardDragOver(cardOver(2, 10), null);
+  app.onCardDragOver(cardOver(2, 10), undefined);
+  app.onCardDragOver(cardOver(2, 10), {});
+  app.onCardDragOver(cardOver(2, 10), { id: null });
+  assert.deepEqual(app.dragOverCard, { itemId: 2, position: 'after' });
+
+  // No geometry available → 'before' fallback for a new target.
+  app.onCardDragOver({ clientY: 420 }, byId(5));
+  assert.deepEqual(app.dragOverCard, { itemId: 5, position: 'before' });
+
+  // Hovering the lane background clears the card indicator and highlights the lane.
+  const row1 = app.laneRows.find((row) => row.key === 'group-1');
+  app.onDragOverLane({ dataTransfer: dt }, row1, row1.lanes[1]);
+  assert.equal(app.dragOverCard, null, 'lane dragover clears dragOverCard');
+  assert.equal(app.dragOverKey, 'group-1::status-2');
+
+  // onCardDragLeave: only the highlighted card; child-pointer moves keep it; true leaves clear it.
+  app.onCardDragOver(cardOver(3, 310), card3);
+  const inside = {};
+  app.onCardDragLeave({ relatedTarget: inside, currentTarget: { contains: (node) => node === inside } }, card3);
+  assert.deepEqual(app.dragOverCard, { itemId: 3, position: 'before' }, 'moving onto a child of the card keeps the indicator');
+  app.onCardDragLeave({ relatedTarget: {}, currentTarget: { contains: () => false } }, card2);
+  assert.deepEqual(app.dragOverCard, { itemId: 3, position: 'before' }, 'leaving a different card does not clear it');
+  app.onCardDragLeave({ relatedTarget: {}, currentTarget: { contains: () => false } }, card3);
+  assert.equal(app.dragOverCard, null, 'leaving the highlighted card clears it');
+  // Leaving with no relatedTarget also counts as leaving; with no indicator it is a no-op.
+  app.onCardDragOver(cardOver(2, 270), card2);
+  app.onCardDragLeave({ relatedTarget: null, currentTarget: null }, card2);
+  assert.equal(app.dragOverCard, null);
+  app.onCardDragLeave({}, card2);
+  assert.equal(app.dragOverCard, null);
+  app.onCardDragLeave(null, card2);
+  assert.equal(app.dragOverCard, null);
+
+  // onDragEnd clears all three drag fields.
+  app.onCardDragOver(cardOver(3, 310), card3);
+  app.dragOverKey = 'group-1::status-2';
+  app.onDragEnd();
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null, 'onDragEnd clears dragOverCard');
+
+  // No active drag → hovers are ignored again, and dragend left no highlight.
+  app.onCardDragOver(cardOver(3, 310), card3);
+  assert.equal(app.dragOverCard, null);
+
+  // resetTransientUi clears all three drag fields (board switch/reset/full load).
+  app.dragItemId = 2;
+  app.dragOverKey = 'group-1::status-2';
+  app.dragOverCard = { itemId: 3, position: 'before' };
+  app.resetTransientUi();
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null, 'resetTransientUi clears dragOverCard');
+});
+
+test('v1.4 onCardDrop same-lane: {beforeId}/{afterId} only, hover vs geometry, fallbacks, self/no-drag no-ops', async (t) => {
+  const { app, server, state } = await bootCards(t);
+  const dt = fakeDataTransfer();
+  const byId = (id) => app.items.find((item) => item.id === id);
+  const ids = () => app.items.map((item) => item.id);
+  const positions = () => app.items.map((item) => item.position);
+  const patches = () => server.calls.filter((call) => call.method === 'PATCH' && call.url.startsWith('/api/items/'));
+  const boardGets = () => server.calls.filter((call) => call.method === 'GET' && call.url === '/api/boards/1').length;
+  const rowByKey = (key) => app.laneRows.find((row) => row.key === key);
+  const resetBoard = async () => {
+    state.payload = board1Payload();
+    state.payloads = { 1: state.payload };
+    app.sortBy = 'default';
+    await app.loadBoard(1);
+  };
+  // Same lane for all subcases below: group-1 / Baking with [Beta (id 2, pos 1), Gamma (id 3, pos 2)].
+
+  /* ---- 1. same lane, hover says 'before' → PATCH { beforeId } only; sort reset; state preserved ---- */
+  app.view = 'by-status';
+  app.search = 'a';
+  app.filterStatusIds = [2];
+  app.filterPriorityValues = ['High'];
+  app.filterGroupIds = [1];
+  app.collapsedRows = ['group-2'];
+  app.sidebarOpen = false;
+  app.sortBy = 'title-asc';
+  app.onDragStart({ dataTransfer: dt }, byId(3)); // Gamma (group 1, Baking, pos 2)
+  const row1 = rowByKey('group-1');
+  const baking = row1.lanes[1];
+  app.onCardDragOver(cardOver(2, 210), byId(2)); // above Beta's midpoint (240) → before
+  assert.deepEqual(app.dragOverCard, { itemId: 2, position: 'before' });
+  const patchesBefore = patches().length;
+  const getsBefore = boardGets();
+  await app.onCardDrop(cardOver(2, 210), byId(2), row1, baking);
+  assert.equal(patches().length - patchesBefore, 1);
+  assert.equal(patches().at(-1).url, '/api/items/3');
+  assert.deepEqual(patches().at(-1).body, { beforeId: 2 }, 'same-lane card drop sends ONLY the placement field');
+  assert.equal('afterId' in patches().at(-1).body, false);
+  assert.equal('position' in patches().at(-1).body, false);
+  assert.ok(boardGets() > getsBefore, 'board reloaded to pick up the renumbered positions');
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8], 'Gamma is now immediately before Beta');
+  assert.deepEqual(positions(), [0, 1, 2, 3, 4, 5, 6, 7], 'positions renumbered 0..N-1');
+  // The rendered (filtered) Baking lane still only contains Beta; the real lane order is Gamma, Beta.
+  assert.deepEqual(rowByKey('group-1').lanes[1].items.map((item) => item.id), [2], 'filter hides Gamma from the lane view');
+  assert.deepEqual(app.itemsInLane({ kind: 'group', value: 1 }, { kind: 'status', value: 2 }).map((item) => item.id), [3, 2], 'Baking lane order: Gamma, Beta');
+  assert.equal(byId(3).title, 'Gamma Donuts', 'only the placement changed');
+  assert.equal(byId(3).statusId, 2);
+  assert.equal(byId(3).groupId, 1);
+  assert.deepEqual(byId(3).assigneeIds, [2, 5], 'assignees untouched');
+  assert.equal(app.sortBy, 'default', 'a non-default sort resets to Default after a card drop');
+  // Everything else the user was looking at is preserved.
+  assert.equal(app.view, 'by-status');
+  assert.equal(app.search, 'a');
+  assert.deepEqual(app.filterStatusIds, [2]);
+  assert.deepEqual(app.filterPriorityValues, ['High']);
+  assert.deepEqual(app.filterGroupIds, [1]);
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  assert.equal(app.sidebarOpen, false);
+  // Drag state is cleared; no success toast is specified for reorders.
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+  assert.equal(app.toast.show, false);
+
+  /* ---- 2. 'after' side: drag Beta (2) after Gamma (3) → reorder within Baking ---- */
+  await resetBoard();
+  app.onDragStart({ dataTransfer: dt }, byId(2)); // Beta: group 1, Baking, pos 1
+  app.onCardDragOver(cardOver(3, 370), byId(3)); // below Gamma's midpoint (340) → after
+  assert.deepEqual(app.dragOverCard, { itemId: 3, position: 'after' });
+  await app.onCardDrop(cardOver(3, 370), byId(3), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.deepEqual(patches().at(-1).url, '/api/items/2');
+  assert.deepEqual(patches().at(-1).body, { afterId: 3 });
+  // [1,2,3,4,5,6,7,8] → remove 2 → [1,3,4,5,6,7,8] → insert after 3 → [1,3,2,4,5,6,7,8]
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+  assert.deepEqual(positions(), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(rowByKey('group-1').lanes[1].items.map((item) => item.id), [3, 2], 'Baking: Gamma, Beta');
+  assert.equal(byId(2).statusId, 2);
+  assert.equal(byId(2).groupId, 1, 'group is unchanged when the target is in the same row');
+  assert.equal(byId(2).priority, 'High');
+  assert.equal(app.sortBy, 'default');
+
+  /* ---- 3. matching hover indicator wins over pointer geometry ---- */
+  await resetBoard();
+  app.onDragStart({ dataTransfer: dt }, byId(3)); // Gamma
+  app.dragOverCard = { itemId: 2, position: 'before' }; // indicator says before Beta…
+  await app.onCardDrop(cardOver(2, 270), byId(2), rowByKey('group-1'), rowByKey('group-1').lanes[1]); // …pointer is below the midpoint
+  assert.deepEqual(patches().at(-1).body, { beforeId: 2 }, 'matching hover indicator wins over geometry');
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+
+  /* ---- 4. stale hover (for another card) is ignored → geometry decides ---- */
+  await resetBoard();
+  app.onDragStart({ dataTransfer: dt }, byId(3)); // Gamma
+  app.dragOverCard = { itemId: 7, position: 'after' }; // stale: not the drop target
+  await app.onCardDrop(cardOver(2, 210), byId(2), rowByKey('group-1'), rowByKey('group-1').lanes[1]); // 210 < Beta midpoint 240 → before
+  assert.deepEqual(patches().at(-1).body, { beforeId: 2 }, 'stale indicator ignored → pointer geometry decides');
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+
+  /* ---- 5. no hover + no geometry → 'before' fallback ---- */
+  await resetBoard();
+  app.onDragStart({ dataTransfer: dt }, byId(3)); // Gamma
+  await app.onCardDrop({ clientY: 999 }, byId(2), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.deepEqual(patches().at(-1).body, { beforeId: 2 }, 'no hover and no geometry → before fallback');
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+
+  /* ---- 6. dataTransfer fallback resolves the dragged card when dragItemId is missing ---- */
+  await resetBoard();
+  app.dragItemId = null;
+  const fallbackEvent = {
+    clientY: 210,
+    dataTransfer: { getData: (type) => (type === 'text/plain' ? '3' : '') },
+    currentTarget: { getBoundingClientRect: () => ({ top: 200, bottom: 280, height: 80 }) },
+  };
+  await app.onCardDrop(fallbackEvent, byId(2), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.equal(patches().at(-1).url, '/api/items/3');
+  assert.deepEqual(patches().at(-1).body, { beforeId: 2 });
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+  assert.equal(app.dragItemId, null);
+
+  /* ---- 7. self-drop / no drag / missing target / vanished item: clear state, no request, no reload ---- */
+  await resetBoard();
+  const patchesBeforeNoop = patches().length;
+  const getsBeforeNoop = boardGets();
+
+  // Dropping a card onto itself.
+  app.onDragStart({ dataTransfer: dt }, byId(3));
+  app.dragOverCard = { itemId: 3, position: 'before' };
+  app.dragOverKey = 'group-1::status-2';
+  await app.onCardDrop(cardOver(3, 310), byId(3), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.equal(patches().length, patchesBeforeNoop, 'self-drop sends nothing');
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+
+  // Nothing being dragged.
+  await app.onCardDrop(cardOver(3, 310), byId(3), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.equal(patches().length, patchesBeforeNoop, 'no dragged item → no request');
+
+  // Missing target card.
+  app.onDragStart({ dataTransfer: dt }, byId(3));
+  await app.onCardDrop(cardOver(3, 310), null, rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.equal(patches().length, patchesBeforeNoop, 'no target → no request');
+  assert.equal(app.dragItemId, null);
+
+  // Dragged item id that no longer exists.
+  app.onDragStart({ dataTransfer: dt }, byId(3));
+  app.dragItemId = 999;
+  await app.onCardDrop(cardOver(3, 310), byId(4), rowByKey('group-1'), rowByKey('group-1').lanes[2]);
+  assert.equal(patches().length, patchesBeforeNoop, 'unknown dragged item → no request');
+  assert.equal(app.dragItemId, null);
+  assert.equal(boardGets(), getsBeforeNoop, 'no-op drops never reload the board');
+  assert.deepEqual(ids(), [1, 2, 3, 4, 5, 6, 7, 8]);
+
+  /* ---- 8. API error: error toast + board reload, sort NOT reset, drag state cleared ---- */
+  await resetBoard();
+  app.sortBy = 'title-asc';
+  app.view = 'main';
+  app.collapsedRows = ['group-2'];
+  app.sidebarOpen = false;
+  state.failPatch = { status: 500, error: 'Reorder rejected.' };
+  app.onDragStart({ dataTransfer: dt }, byId(3)); // Gamma (same lane as Beta)
+  app.onCardDragOver(cardOver(2, 210), byId(2)); // before Beta
+  assert.deepEqual(app.dragOverCard, { itemId: 2, position: 'before' });
+  const getsBeforeError = boardGets();
+  await app.onCardDrop(cardOver(2, 210), byId(2), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.deepEqual(patches().at(-1).url, '/api/items/3');
+  assert.deepEqual(patches().at(-1).body, { beforeId: 2 });
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Reorder rejected.');
+  assert.ok(boardGets() > getsBeforeError, 'board reloaded after a failed card drop');
+  assert.equal(app.sortBy, 'title-asc', 'sort is not reset when the reorder fails');
+  assert.deepEqual(ids(), [1, 2, 3, 4, 5, 6, 7, 8], 'server state unchanged on error');
+  assert.equal(app.view, 'main');
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+  state.failPatch = null;
+
+  // Retrying after the failure works and then resets the sort to Default.
+  app.onDragStart({ dataTransfer: dt }, byId(3));
+  app.onCardDragOver(cardOver(2, 210), byId(2));
+  await app.onCardDrop(cardOver(2, 210), byId(2), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+  assert.equal(app.sortBy, 'default');
+  assert.equal(app.toast.message, 'Reorder rejected.', 'no new toast on the successful retry');
+});
+
+test('v1.4 onCardDrop cross-lane: changed grouping fields + beforeId/afterId, sort reset, reload', async (t) => {
+  const { app, server, state } = await bootCards(t);
+  const dt = fakeDataTransfer();
+  const byId = (id) => app.items.find((item) => item.id === id);
+  const ids = () => app.items.map((item) => item.id);
+  const patches = () => server.calls.filter((call) => call.method === 'PATCH' && call.url.startsWith('/api/items/'));
+  const rowByKey = (key) => app.laneRows.find((row) => row.key === key);
+  const resetBoard = async () => {
+    state.payload = board1Payload();
+    state.payloads = { 1: state.payload };
+    app.sortBy = 'default';
+    await app.loadBoard(1);
+  };
+
+  /* ---- Alpha (Gathering) dropped before Eta (Baking): { statusId, beforeId } ---- */
+  app.sortBy = 'due-asc';
+  app.view = 'main';
+  app.collapsedRows = ['group-2'];
+  app.sidebarOpen = false;
+  app.onDragStart({ dataTransfer: dt }, byId(1)); // Alpha: group 1, status 1, High
+  app.onCardDragOver(cardOver(7, 610), byId(7)); // above Eta's midpoint (740) → before
+  assert.deepEqual(app.dragOverCard, { itemId: 7, position: 'before' });
+  await app.onCardDrop(cardOver(7, 610), byId(7), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.equal(patches().at(-1).url, '/api/items/1');
+  assert.deepEqual(patches().at(-1).body, { statusId: 2, beforeId: 7 }, 'only changed grouping fields + placement');
+  // [1,2,3,4,5,6,7,8] → remove 1 → [2,3,4,5,6,7,8] → insert before 7 → [2,3,4,5,6,1,7,8]
+  assert.deepEqual(ids(), [2, 3, 4, 5, 6, 1, 7, 8]);
+  assert.deepEqual(app.items.map((item) => item.position), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(byId(1).statusId, 2, 'Alpha moved into the target lane');
+  assert.equal(byId(1).groupId, 1, 'group unchanged');
+  assert.equal(byId(1).priority, 'High', 'priority unchanged');
+  assert.deepEqual(rowByKey('group-1').lanes[1].items.map((item) => item.id), [2, 3, 1], 'group-1 Baking: Beta, Gamma, Alpha');
+  assert.deepEqual(rowByKey('group-2').lanes[1].items.map((item) => item.id), [7], 'Eta (group 2) is unaffected and still Baking');
+  assert.deepEqual(rowByKey('group-1').lanes[0].items.map((item) => item.id), [], 'Alpha left the Gathering lane');
+  assert.equal(app.sortBy, 'default', 'non-default sort resets after a card drop');
+  assert.equal(app.view, 'main');
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+
+  /* ---- Zeta (Sprint 2 / Gathering) dropped after Beta (Sprint 1 / Baking): { groupId, statusId, afterId } ---- */
+  await resetBoard();
+  app.onDragStart({ dataTransfer: dt }, byId(6)); // Zeta: group 2, status 1, Medium
+  app.onCardDragOver(cardOver(2, 270), byId(2)); // below Beta's midpoint → after
+  assert.deepEqual(app.dragOverCard, { itemId: 2, position: 'after' });
+  await app.onCardDrop(cardOver(2, 270), byId(2), rowByKey('group-1'), rowByKey('group-1').lanes[1]);
+  assert.deepEqual(patches().at(-1).body, { groupId: 1, statusId: 2, afterId: 2 }, 'changed group + status + placement');
+  // [1,2,3,4,5,6,7,8] → remove 6 → [1,2,3,4,5,7,8] → insert after 2 → [1,2,6,3,4,5,7,8]
+  assert.deepEqual(ids(), [1, 2, 6, 3, 4, 5, 7, 8]);
+  assert.equal(byId(6).groupId, 1, 'Zeta moved into the target phase');
+  assert.equal(byId(6).statusId, 2, 'Zeta moved into the target column');
+  assert.equal(byId(6).priority, 'Medium', 'priority unchanged');
+  assert.deepEqual(rowByKey('group-1').lanes[1].items.map((item) => item.id), [2, 6, 3], 'group-1 Baking: Beta, Zeta, Gamma');
+  assert.deepEqual(rowByKey('group-2').lanes[1].items.map((item) => item.id), [7], 'Eta (group 2) stays in Baking');
+  assert.equal(app.sortBy, 'default');
+
+  /* ---- Divide by Priority: dropping on a Low-priority card changes priority + status + placement ---- */
+  await resetBoard();
+  state.payload.board.divideBy = 'priority';
+  state.payload.board.kanbanColumn = 'status';
+  await app.loadBoard(1);
+  assert.deepEqual(app.laneRows.map((row) => row.key), ['priority-High', 'priority-Medium', 'priority-Low']);
+  const lowRow = rowByKey('priority-Low');
+  const deliveredLane = lowRow.lanes[3]; // Delivered column within the Low row
+  app.onDragStart({ dataTransfer: dt }, byId(2)); // Beta: High, Baking (status 2), group 1
+  app.onCardDragOver(cardOver(5, 510), byId(5)); // above Epsilon's midpoint (540) → before
+  assert.deepEqual(app.dragOverCard, { itemId: 5, position: 'before' });
+  await app.onCardDrop(cardOver(5, 510), byId(5), lowRow, deliveredLane);
+  assert.deepEqual(patches().at(-1).body, { priority: 'Low', statusId: 4, beforeId: 5 }, 'row priority + lane status + placement');
+  // [1,2,3,4,5,6,7,8] → remove 2 → [1,3,4,5,6,7,8] → insert before 5 → [1,3,4,2,5,6,7,8]
+  assert.deepEqual(ids(), [1, 3, 4, 2, 5, 6, 7, 8]);
+  assert.equal(byId(2).priority, 'Low');
+  assert.equal(byId(2).statusId, 4);
+  assert.equal(byId(2).groupId, 1, 'group unchanged when the row is not group-based');
+  assert.deepEqual(rowByKey('priority-Low').lanes[3].items.map((item) => item.id), [2, 5], 'Low/Delivered: Beta then Epsilon');
+  assert.deepEqual(rowByKey('priority-High').lanes[1].items.map((item) => item.id), [], 'Beta left High/Baking');
+  assert.equal(app.sortBy, 'default');
+});
+
+test('v1.4 onDropLane: same-lane background reorders to the end via { afterId }, no-ops, sort reset, cross-lane append keeps sort, errors', async (t) => {
+  const { app, server, state } = await bootCards(t);
+  const dt = fakeDataTransfer();
+  const ids = () => app.items.map((item) => item.id);
+  const patches = () => server.calls.filter((call) => call.method === 'PATCH' && call.url.startsWith('/api/items/'));
+  const boardGets = () => server.calls.filter((call) => call.method === 'GET' && call.url === '/api/boards/1').length;
+  const rowByKey = (key) => app.laneRows.find((row) => row.key === key);
+  const laneIds = (row, column) => app.itemsInLane(row, column).map((item) => item.id);
+  const resetBoard = async () => {
+    state.payload = board1Payload();
+    state.payloads = { 1: state.payload };
+    app.sortBy = 'default';
+    await app.loadBoard(1);
+  };
+
+  /* ---- 1. same-lane lane-background drop: last item in the lane is the target (even when filtered out) ---- */
+  app.view = 'by-date';
+  app.filterPriorityValues = ['High']; // hides Gamma (Medium) and Eta (Low) from the rendered lane
+  app.filterGroupIds = [1, 2];
+  app.filterStatusIds = [1, 2];
+  app.sortBy = 'title-desc';
+  app.collapsedRows = ['group-2'];
+  app.sidebarOpen = false;
+  const group1 = rowByKey('group-1');
+  const bakingLane = group1.lanes[1];
+  // Visible cards in the Baking lane: only Beta (High). itemsInLane still knows Gamma is the last card.
+  assert.deepEqual(bakingLane.items.map((item) => item.id), [2]);
+  assert.deepEqual(laneIds(group1, bakingLane.column), [2, 3], 'itemsInLane is independent of the active filter');
+  app.onDragStart({ dataTransfer: dt }, app.items.find((item) => item.id === 2)); // Beta (pos 1)
+  app.dragOverCard = { itemId: 3, position: 'before' };
+  const patchesBefore = patches().length;
+  const getsBefore = boardGets();
+  await app.onDropLane({ dataTransfer: dt }, group1, bakingLane);
+  assert.equal(patches().length - patchesBefore, 1);
+  assert.equal(patches().at(-1).url, '/api/items/2');
+  assert.deepEqual(patches().at(-1).body, { afterId: 3 }, 'end-of-lane reorder sends only { afterId: lastOther }');
+  assert.equal('beforeId' in patches().at(-1).body, false);
+  assert.equal('statusId' in patches().at(-1).body, false, 'same-lane reorder sends no grouping fields');
+  assert.ok(boardGets() > getsBefore, 'board reloaded to pick up the renumbered positions');
+  // [1,2,3,4,5,6,7,8] → remove 2 → [1,3,4,5,6,7,8] → insert after 3 → [1,3,2,4,5,6,7,8]
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+  assert.deepEqual(app.items.map((item) => item.position), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(laneIds(group1, bakingLane.column), [3, 2], 'Baking lane now Gamma, Beta (Eta remains after them in position order)');
+  assert.equal(app.sortBy, 'default', 'a non-default sort resets to Default after an end-of-lane reorder');
+  // Filters/view/collapsed/sidebar survive; drag state is cleared; no success toast.
+  assert.equal(app.view, 'by-date');
+  assert.deepEqual(app.filterPriorityValues, ['High']);
+  assert.deepEqual(app.filterGroupIds, [1, 2]);
+  assert.deepEqual(app.filterStatusIds, [1, 2]);
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+  assert.equal(app.toast.show, false);
+
+  /* ---- 2. no-op when the lane has only the dragged card (≤1 item) ---- */
+  await resetBoard();
+  const patchesBeforeSingle = patches().length;
+  const getsBeforeSingle = boardGets();
+  app.onDragStart({ dataTransfer: dt }, app.items.find((item) => item.id === 5)); // Epsilon is alone in group-1 / Delivered
+  app.dragOverKey = 'group-1::status-4';
+  app.dragOverCard = { itemId: 5, position: 'after' };
+  const singleRow = rowByKey('group-1');
+  await app.onDropLane({ dataTransfer: dt }, singleRow, singleRow.lanes[3]);
+  assert.equal(patches().length, patchesBeforeSingle, 'a lane with only the dragged card sends nothing');
+  assert.equal(boardGets(), getsBeforeSingle, 'no reload for a no-op drop');
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+
+  /* ---- 3. no-op when the dragged card is already LAST in the lane ---- */
+  const patchesBeforeLast = patches().length;
+  app.onDragStart({ dataTransfer: dt }, app.items.find((item) => item.id === 3)); // Gamma is last in Baking [Beta, Gamma]
+  app.dragOverKey = 'group-1::status-2';
+  app.dragOverCard = { itemId: 2, position: 'before' };
+  const lastRow = rowByKey('group-1');
+  await app.onDropLane({ dataTransfer: dt }, lastRow, lastRow.lanes[1]);
+  assert.equal(patches().length, patchesBeforeLast, 'a card already at the end of its lane is a no-op');
+  assert.equal(boardGets(), getsBeforeSingle, 'no reload for an already-last drop');
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+
+  /* ---- 4. dataTransfer fallback resolves the dragged card for an end-of-lane reorder ---- */
+  await resetBoard();
+  app.dragItemId = null;
+  const rowFallback = rowByKey('group-1');
+  await app.onDropLane({ dataTransfer: { getData: (type) => (type === 'text/plain' ? '2' : '') } }, rowFallback, rowFallback.lanes[1]);
+  assert.equal(patches().at(-1).url, '/api/items/2');
+  assert.deepEqual(patches().at(-1).body, { afterId: 3 });
+  assert.deepEqual(ids(), [1, 3, 2, 4, 5, 6, 7, 8]);
+
+  /* ---- 5. cross-lane lane-background drop still APPENDS (grouping-only PATCH) and keeps the current sort ---- */
+  await resetBoard();
+  app.sortBy = 'title-asc';
+  app.view = 'by-status';
+  const beforeAppend = patches().length;
+  app.onDragStart({ dataTransfer: dt }, app.items.find((item) => item.id === 1)); // Alpha: group 1, Gathering
+  const group2 = rowByKey('group-2');
+  const stuckLane = group2.lanes[4];
+  await app.onDropLane({ dataTransfer: dt }, group2, stuckLane);
+  assert.equal(patches().length, beforeAppend + 1);
+  assert.deepEqual(patches().at(-1).body, { groupId: 2, statusId: 5 }, 'cross-lane lane drop sends grouping fields only (append, no placement)');
+  assert.equal('afterId' in patches().at(-1).body, false);
+  assert.equal('beforeId' in patches().at(-1).body, false);
+  const alpha = app.items.find((item) => item.id === 1);
+  assert.equal(alpha.groupId, 2);
+  assert.equal(alpha.statusId, 5);
+  assert.equal(alpha.position, 8, 'appended to the end of the board order (max position + 1)');
+  assert.deepEqual(ids(), [2, 3, 4, 5, 6, 7, 8, 1], 'items stay sorted by position after the append');
+  assert.equal(app.sortBy, 'title-asc', 'cross-lane lane-background drags keep the current sort');
+  assert.equal(app.view, 'by-status');
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+
+  /* ---- 6. same-lane end-of-lane error: error toast + reload, sort kept, state unchanged ---- */
+  await resetBoard();
+  app.sortBy = 'title-desc';
+  app.view = 'main';
+  state.failPatch = { status: 500, error: 'Reorder failed.' };
+  app.onDragStart({ dataTransfer: dt }, app.items.find((item) => item.id === 2)); // Beta
+  const rowErr = rowByKey('group-1');
+  const getsBeforeErr = boardGets();
+  await app.onDropLane({ dataTransfer: dt }, rowErr, rowErr.lanes[1]);
+  assert.deepEqual(patches().at(-1).body, { afterId: 3 });
+  assert.equal(app.toast.show, true);
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Reorder failed.');
+  assert.ok(boardGets() > getsBeforeErr, 'board reloaded after a failed end-of-lane reorder');
+  assert.deepEqual(ids(), [1, 2, 3, 4, 5, 6, 7, 8], 'server state unchanged on error');
+  assert.equal(app.sortBy, 'title-desc', 'sort is not reset when the reorder fails');
+  assert.equal(app.view, 'main');
+  assert.equal(app.dragItemId, null);
+  assert.equal(app.dragOverKey, '');
+  assert.equal(app.dragOverCard, null);
+  state.failPatch = null;
 });
 
 /* -------------------------------------------------------------------------- */
@@ -3707,6 +4375,7 @@ test('constants and getters exposed to markup: boardIcons, sortOptions, options 
   assert.deepEqual(fresh.collapsedRows, []);
   assert.equal(fresh.dragItemId, null);
   assert.equal(fresh.dragOverKey, '');
+  assert.equal(fresh.dragOverCard, null);
   assert.deepEqual(fresh.toast, { show: false, message: '', tone: 'success' });
   assert.equal(fresh.itemModal.open, false);
   assert.equal(fresh.itemModal.mode, 'create');

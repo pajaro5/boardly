@@ -354,6 +354,61 @@ async function main() {
       );
     });
 
+    await step('reorders cards within a lane by dropping above a card and persists across reload', async () => {
+      const firstGroup = page.locator('[data-testid="group-row"]').first();
+      const bakingLane = firstGroup.locator('[data-testid="lane"]').nth(1);
+      const apple = bakingLane.locator('[data-testid="item-card"]').filter({ hasText: 'Apple Cider Doughnuts' });
+      const savory = bakingLane.locator('[data-testid="item-card"]').filter({ hasText: 'Savory Puff Pastry Twists' });
+      const orderInBaking = () => page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-testid="group-row"]')[0]?.querySelectorAll('[data-testid="lane"]')[1]?.querySelectorAll('.item-title-btn') || []).map((el) => el.textContent.trim()).join('|') === 'Apple Cider Doughnuts|Savory Puff Pastry Twists',
+        null,
+        { timeout },
+      );
+
+      // Real drag: drop near the top edge of Savory to insert Apple before it.
+      let movedWithMouse = false;
+      try {
+        await apple.dragTo(savory, { targetPosition: { x: 48, y: 8 }, timeout: 5000 });
+        await orderInBaking();
+        movedWithMouse = true;
+      } catch {
+        /* fall through to synthetic drag events below */
+      }
+
+      if (!movedWithMouse) {
+        const sourceId = await apple.getAttribute('data-item-id');
+        await page.evaluate(({ id }) => {
+          const card = document.querySelector(`[data-testid="item-card"][data-item-id="${id}"]`);
+          const target = Array.from(document.querySelectorAll('[data-testid="item-card"]'))
+            .find((el) => el.textContent.includes('Savory Puff Pastry Twists'));
+          if (!card || !target) throw new Error('Reorder drag targets not found');
+          const rect = target.getBoundingClientRect();
+          const dataTransfer = new DataTransfer();
+          const options = {
+            bubbles: true,
+            cancelable: true,
+            dataTransfer,
+            clientX: rect.left + rect.width / 2,
+            clientY: rect.top + Math.max(2, rect.height * 0.12),
+          };
+          card.dispatchEvent(new DragEvent('dragstart', options));
+          target.dispatchEvent(new DragEvent('dragover', options));
+          target.dispatchEvent(new DragEvent('drop', options));
+          card.dispatchEvent(new DragEvent('dragend', options));
+        }, { id: sourceId });
+        await orderInBaking();
+      }
+
+      // Counts did not change and the new order survives a full reload.
+      assert.equal((await firstGroup.locator('.lane-count').allInnerTexts())[1], '2');
+      assert.equal(await page.locator('[data-testid="item-card"]:visible').count(), 11);
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForSelector('[data-testid="kanban-view"]', { state: 'visible', timeout: 15000 });
+      await page.waitForSelector('[data-testid="item-card"]', { state: 'visible', timeout: 15000 });
+      await orderInBaking();
+      await waitForCards(page, 11);
+    });
+
     await step('creates a new item with group, status, priority, quantity, due date, assignee and notes', async () => {
       await page.locator('[data-testid="new-item-btn"]').click();
       await page.locator('[data-testid="item-modal"]').waitFor({ state: 'visible', timeout });

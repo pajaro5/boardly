@@ -526,14 +526,14 @@ reach, message the lead (or patch the markup once lead announces the markup pass
 - **Build output:** `public/app.js` and `public/styles.css` are committed generated artifacts;
   `pnpm start` works after install without a build. Run `pnpm build` after touching `src/client/**`
   or `src/styles.css`.
-- **GitHub QA:** `.github/workflows/qa.yml` runs the 71 unit tests, `pnpm audit --audit-level high`
-  and 26 browser checks (plus a screenshot capture artifact) on every push/PR;
+- **GitHub QA:** `.github/workflows/qa.yml` runs the 82 unit tests, `pnpm audit --audit-level high`
+  and 27 browser checks (plus a screenshot capture artifact) on every push/PR;
   `.github/workflows/codeql.yml` runs CodeQL
   JavaScript analysis. Dependabot security alerts are currently not enabled on the repository
   (the `gh` token lacks `admin:repo_hook` to toggle them; enable under Settings → Code security).
   The first CodeQL run reported four `js/missing-rate-limiting` alerts on
   DB/filesystem routes; they were fixed by adding global `express-rate-limit` middleware and a
-  dedicated 429 test. `pnpm test` now runs 32 API + 39 client tests, and the CI job verifies that
+  dedicated 429 test. `pnpm test` now runs 38 API + 44 client tests, and the CI job verifies that
   committed `public/` assets match a fresh build.
 - **UX completeness pass (v1.2):** the brand logo is a real home link (no longer a no-op), the
   "Kanban" sidebar card is a real accordion (`settingsCardOpen`), card note/activity icons open the
@@ -732,7 +732,166 @@ Methods:
   `structure` mode (idle, inline edit, delete-with-items confirm, mobile bottom sheet).
 - README: features, "Cómo crear/editar fases y columnas", counts (tests/e2e), structure, QA table;
   limitations removed/adjusted (groups/statuses are now customizable; only priorities fixed).
-- Contract test counts: v1.3 backend 32 API tests, client 39, e2e 26 (total 71 unit tests). The 8
-  endpoints are also listed in the v1.3 API table; the main endpoint table above predates them.
+- Contract test counts: v1.4 backend 38 API tests, client 44, e2e 27 (total 82 unit tests). The 8
+  structure endpoints are listed in the v1.3 API table; the main endpoint table above predates them.
+  Screenshots for reorder: `29-reorder-drop-indicator.png`, `30-reorder-drop-on-lane.png`,
+  `31-reorder-mobile-indicator.png` (the full QA set was removed).
 - **Order error strings:** `groupIds must list every phase exactly once.` and
   `statusIds must list every column exactly once.` (the second is the symmetric form).
+
+## v1.4 — Reorder cards (drag & drop within a lane, and insert before/after a card)
+
+Users can now reorder cards inside the same lane (and drop a card before/after a specific card in
+any lane). Positions are still the single source of order; item `position` values may be
+canonicalized when a relative placement happens. All existing endpoints/payload shapes are
+unchanged except the PATCH item body accepts optional `beforeId` / `afterId`.
+
+### API: `PATCH /api/items/:id` relative placement
+
+New optional body fields:
+- `beforeId`: integer id of another item on the same board → place this item immediately before it.
+- `afterId`: integer id of another item on the same board → place this item immediately after it.
+
+Rules:
+- `beforeId` and `afterId` are mutually exclusive; both → 400
+  `"Specify either beforeId or afterId, not both."`
+- They cannot be combined with `position`; if any of the three placement options is combined with
+  another → 400 `"Position cannot be combined with beforeId or afterId."` (position + before/after).
+  If all three are present, the "Specify either beforeId or afterId, not both." error wins (the
+  both-ids check runs first).
+- `beforeId` / `afterId` must be a JSON number that is a positive integer, must not equal the
+  patched item's id, and must reference an existing item on the **same board**; otherwise 400
+  `"Placement target must be another item on the same board."` (strings, null, floats, 0, unknown,
+  other-board ids and self all produce this error).
+- When a relative placement is supplied (and any other PATCH fields are valid):
+  1. Apply the other PATCH fields to the item (title, quantity, dueDate, statusId, groupId,
+     priority, description, assigneeIds); grouping changes do **not** trigger the append rule
+     because placement is explicit.
+  2. Build the board's item order by `position ASC, id ASC`; remove the patched item; find the
+     target item in the remaining order; insert the patched item immediately before (`beforeId`) or
+     after (`afterId`) the target.
+  3. Renumber all items of that board to `position = 0..N-1` in that order. Only the patched item's
+     `updated_at` changes (as with any PATCH); other items keep their `updatedAt` and all other
+     fields. `board.updatedAt` is not bumped (item mutations never bump it).
+  4. Response stays `{ item }` with the patched item (its new `position` and updated fields).
+     Because positions of other items changed, the UI refreshes the board payload after a relative
+     move (see below).
+- If neither `position` nor `beforeId`/`afterId` is supplied, the existing append rule is unchanged
+  (lane change appends to `max(position)+1`; same-lane PATCH without placement leaves position
+  untouched). `{}` PATCH still leaves position and `updated_at` semantics as before (existing
+  handler behaviour; a PATCH always bumps updated_at when fields are supplied; `{}` still runs the
+  existing update path — tests for v1.3 only applied no-op semantics to group/status PATCH).
+- Validation errors for other fields keep their existing messages; relative-placement option
+  validation is independent (use valid other fields when testing placement errors). Malformed JSON
+  works as before.
+- Target cards in other lanes/rows are allowed at the API level (the client only targets cards in
+  the lane where the card is dropped); the placement is relative to the target in the global board
+  order.
+
+### Alpine state / methods (exact names)
+
+State additions:
+```js
+dragOverCard: null,   // null | { itemId: <target item id>, position: 'before' | 'after' }
+```
+`resetTransientUi()` sets `dragOverCard = null` (in addition to existing dragItemId/dragOverKey).
+`onDragStart` clears `dragOverCard`/`dragOverKey`; `onDragEnd` clears all three drag fields.
+
+New / changed methods:
+- `itemsInLane(row, column)`: helper returning all current `items` matching the row (kind `'none'`
+  → any; `'group'` → same `groupId`; `'status'` → same `statusId`; `'priority'` → same `priority`)
+  and lane column (kind `'status'` → same `statusId`; `'priority'` → same `priority`), in current
+  `items` order (position asc). Used for end-of-lane drops; independent of search/filters/sort.
+- `onCardDragOver(event, targetItem)`: ignore when there is no `dragItemId` or target is the dragged
+  item; determine `'before'` when `event.clientY` is above the target card's vertical midpoint,
+  else `'after'`; set `dragOverCard = { itemId: targetItem.id, position }` (only when changed, to
+  avoid churn on every dragover) and clear `dragOverKey`. Keep existing `onDragOverLane` clearing
+  `dragOverCard`.
+- `onCardDragLeave(event, targetItem)`: clear `dragOverCard` only when it currently targets that
+  card and the pointer truly left the card (`currentTarget.contains(relatedTarget)` guard).
+- `onCardDrop(event, targetItem, row, lane)`: resolve dragged item; if missing or target is the
+  dragged item → clear drag state, no-op. Determine side from the matching `dragOverCard`, else
+  from `event.clientY` vs the target card's midpoint (fallback `'before'` if no geometry available).
+  Compute target grouping fields from `row`/`lane` exactly like `onDropLane`
+  (`targetGroupId`, `targetStatusId`, `targetPriority`). Build the PATCH body with only the changed
+  grouping fields **plus** `beforeId`/`afterId: targetItem.id`. Send `PATCH /api/items/:id`. On
+  success: set `sortBy = 'default'` if a non-default sort was active (manual order must be
+  visible), clear drag state, `await reloadBoardState()` to pick up the renumbered positions (the
+  board payload refresh must keep filters/view/collapsed/sidebar; sort is now default). On error:
+  error toast + `reloadBoardState()`. Clear drag state in `finally`.
+- `onDropLane(event, row, lane)` (updated):
+  - Clear drag state as before.
+  - Compute grouping target fields; if any differ from the dragged item, keep the existing append
+    behaviour (PATCH only those fields, no `beforeId`/`afterId`; `replaceItem(response.item)`).
+  - If no grouping fields differ (same lane/row): this is an end-of-lane reorder. Use
+    `itemsInLane(row, lane.column)`; if ≤1 item or the dragged item is already the last item,
+    no-op. Otherwise target = last item other than the dragged one; PATCH `{ afterId: target.id }`;
+    on success set `sortBy = 'default'` if it was not default and `await reloadBoardState()`; on
+    error error toast + `reloadBoardState()`. Clear drag state in `finally`.
+  - Out-of-bounds/self cases never send a request.
+- Card drop handlers must `.stop` propagation so a card drop does not also trigger the lane drop.
+  Card click-to-edit must keep working; do not start a drag when clicking buttons? (Existing
+  `draggable="true"` + `@dragstart` remains; normal click opens the editor.)
+- Existing `onDragOverLane`/`onDragLeaveLane` blurbs remain; only add `dragOverCard` clearing.
+- Reordering is allowed regardless of filters; when a sort other than `default` is active, a
+  successful card drop or same-lane end-of-lane reorder switches `sortBy` to `'default'` so the
+  manual order is visible. Cross-lane lane-background drags keep the current sort (their position
+  is appended, not relative).
+
+### Markup / CSS hooks
+
+- Card (`article.item-card`) gains:
+  - `@dragover.stop.prevent="onCardDragOver($event, item)"`
+  - `@dragleave="onCardDragLeave($event, item)"`
+  - `@drop.stop.prevent="onCardDrop($event, item, row, lane)"`
+  - classes `is-drop-before` and `is-drop-after` when `dragOverCard` matches the card and side.
+- Design: style `.item-card.is-drop-before` / `.item-card.is-drop-after` with a clear blue
+  insertion indicator (e.g. 3px bar inset at top/bottom + a small end dot), without layout shift;
+  keep `.item-card.is-dragging` dimmed. Optionally make the card show `cursor: grab` on hover
+  (but links/buttons keep pointer). No other markup changes are required. Update the Quick tip
+  copy: "Drag a card to move it. Drop it between cards to reorder; drop on a lane to move it to
+  the end." (lead updates markup).
+- Existing sidebar tip text must mention reorder.
+
+### Tests expected for v1.4
+
+- API (`tests/api.test.js`):
+  - `beforeId` / `afterId` in the same lane reorder positions of the whole board (0..N-1),
+    only patched item's `updatedAt` changes, response item position correct, GET board order
+    reflects; test `beforeId` and `afterId`, first/middle/last positions, and same-lane id
+    tiebreak.
+  - Relative placement combined with grouping/assignee/field changes moves the item to the
+    target lane and inserts before/after the target (renumbered), not appended.
+  - Errors: both beforeId+afterId → 400 exact message; with position → 400 exact message; target
+    self/unknown/other-board/non-number/float/zero/null/string → 400 target message; validation
+    leaves state untouched (positions, fields, updatedAt).
+  - Existing append semantics (no placement) and explicit `position` still pass unchanged.
+- Client (`src/client/__tests__/app.test.mjs`):
+  - `onCardDragOver` state + midpoint logic; clears lane highlight; self/unknown ignored.
+  - `onCardDrop` same-lane → PATCH `{ beforeId | afterId }` only; cross-lane → PATCH changed
+    grouping fields + beforeId/afterId; response handled via reloadBoardState; sort reset to
+    default when active; errors toast + refresh; self-drop no request; drag state cleared.
+  - `onDropLane`: cross-lane grouping change still appends via grouping-only PATCH; same-lane
+    background drop reorders to end via `{ afterId: lastOther }`; no-op when only/last; sort reset
+    on reorder; errors handled.
+  - `itemsInLane` row/column combinations (group/status/priority/none) and exclusion of filtered
+    state; `dragOverCard` cleared by onDragStart/onDragEnd/onDragOverLane/resetTransientUi.
+  - The existing DnD test(s) for lane drops must be updated to the new same-lane end behavior
+    (same-lane lane drop is now a reorder-to-end, not a no-op) while keeping cross-lane
+    assertions.
+- E2E (`tests/e2e.mjs`): after the sort test (before item creation), drag the second Baking card
+  ("Apple Cider Doughnuts") above the first ("Savory Puff Pastry Twists") using real mouse drag
+  (`dragTo` with a target position near the top of the target card); assert the lane order is now
+  Apple, Savory with counts unchanged; reload and assert the order persists; ensure the drag
+  indicator doesn't break existing flows. Existing cross-lane drag test (drop onto a lane) must
+  remain green (it may land on a card now: whichever lane it lands in, Cinnamon must end in
+  Delivered and counts stay consistent). Keep all existing 26 checks green; total e2e becomes 27.
+
+### Docs / screenshots / CI
+
+- README: feature bullet for reordering (within lane by dropping before/after; drop on lane
+  background moves to end), remove the "no reorder" limitation, update Quick tip text in README
+  if quoted, update test counts, and mention that reordering while a sort is active switches Sort
+  to Default.
+- CONTRACT test counts updated after suites pass. No new screenshot strictly required; optionally
+  add a drag/drop-indicator capture if easy (design QA). Push, run QA + CodeQL, rebuild/restart.

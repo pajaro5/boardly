@@ -5542,3 +5542,102 @@ svg {
   }
 }
 
+/* --------------------------------------------------------------------------
+   21. v1.4 — Card reorder drop indicators
+   Blue insertion bar + end knob drawn in the lane gap above/below the target
+   card (absolutely positioned, so nothing shifts); the dragged card stays
+   dimmed. The card is draggable, so it shows a grab cursor while its title
+   button and action icons keep the pointer cursor.
+   -------------------------------------------------------------------------- */
+
+.item-card {
+  cursor: grab;
+}
+
+.item-card.is-dragging {
+  cursor: grabbing;
+}
+
+.item-card .item-title-btn,
+.item-card .card-action {
+  cursor: pointer;
+}
+
+/* 3px insertion bar, inset from the card edges and centred in the lane gap */
+.item-card.is-drop-before::before,
+.item-card.is-drop-after::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  z-index: 3;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.92), 0 2px 8px rgba(0, 115, 234, 0.45);
+  pointer-events: none;
+  animation: drop-bar-in 0.16s var(--ease-spring) both;
+}
+
+/* 10px end knob capping the trailing edge of the bar */
+.item-card.is-drop-before::after,
+.item-card.is-drop-after::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  z-index: 4;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(38, 42, 62, 0.3);
+  pointer-events: none;
+  animation: drop-dot-in 0.16s var(--ease-spring) both;
+}
+
+.item-card.is-drop-before::before {
+  top: -6px;
+  transform-origin: left center;
+}
+
+.item-card.is-drop-before::after {
+  top: -9.5px;
+}
+
+.item-card.is-drop-after::before {
+  bottom: -6px;
+  transform-origin: right center;
+}
+
+.item-card.is-drop-after::after {
+  bottom: -9.5px;
+}
+
+/* Target card: keep the bar tied to it with a light blue border on hover */
+.item-card.is-drop-before:hover,
+.item-card.is-drop-after:hover {
+  border-color: #a9cdf7;
+}
+
+@keyframes drop-bar-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes drop-dot-in {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
