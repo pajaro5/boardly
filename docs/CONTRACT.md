@@ -234,6 +234,7 @@ selectedPersonIds: [], filterStatusIds: [], filterPriorityValues: [], filterGrou
 sortBy: 'default',
 openMenu: '',            // '' | 'board' | 'person' | 'filter' | 'sort' | 'more' | 'kanban-column' | 'divide-by'
 sidebarOpen: true,
+settingsCardOpen: true,  // "Kanban" accordion inside the Widget settings sidebar
 collapsedRows: [],       // row keys of collapsed swimlanes
 dragItemId: null,
 dragOverKey: '',
@@ -325,15 +326,22 @@ Lifecycle / shell:
   close modals/menus. On failure: show error toast, keep previous state.
 - `setView(id)`: set view, close menus and any open popover.
 - `toggleSidebar()`, `closeSidebar()`: flip/close `sidebarOpen` and persist to localStorage.
+- `toggleSettingsCard()`: flip `settingsCardOpen` (the "Kanban" settings accordion); the chevron
+  rotates and `#kanban-settings-body` hides/shows. Starts expanded.
 - `toggleMenu(name)`: toggle `openMenu` (set `name` or `''`). `closeMenus()` sets `''`.
 - `onEscape()`: close openMenu; else close confirmDialog; else itemModal; else boardModal; else
   inviteModal; else if viewport < 1024 close sidebar. (Markup binds `@keydown.escape.window`.)
 - `showToast(message, tone = 'success')` (auto-hide after ~2600 ms), `dismissToast()`.
 - `async shareBoard()`: copy `location.href` to clipboard (fallback silently), toast "Board link copied".
+  The active board is reflected in the URL as `#board-<id>` (via `history.replaceState`, helper
+  `syncBoardHash`), so the copied link reopens that project. On load, `loadApp()` prefers a valid
+  `#board-<id>` over `boardly.lastBoardId` (shared link wins); board switches, creates and
+  reset keep the hash in sync (`performReset` clears it and lands on the first board).
 - `exportCsv()`: download CSV of `filteredItems` (columns: Item, Quantity, Due date, Status,
   Priority, Group, Assignees) via Blob; close menus; toast. Use `statusName`/group names.
 - `formatDate(iso)`: `"Feb 3"` (or `''` when falsy); `formatDateLong(iso)`: `"Feb 3, 2027"` (or `''`);
-  timezone-safe (parse as local date from YYYY-MM-DD).
+  timezone-safe (parse as local date from YYYY-MM-DD). `formatDateTime(iso)`: local
+  `"Dec 20, 2026, 6:42 PM"` for the Activity section (empty string for falsy/invalid input).
 - `isOverdue(item)`: dueDate before today (local midnight) and not completed status.
 - Colour/label helpers: `statusColor(id)` (fallback `#c4c4c4`), `statusName(id)` (fallback `''`),
   `groupColor(id)` (fallback `#579bfc`), `groupName(id)` (fallback `''`),
@@ -399,8 +407,13 @@ Items:
   groupId from row if kind group else first group; statusId from lane if kind status else row if
   kind status else first status; priority from lane if kind priority else row if kind priority
   else 'Medium'. (Markup calls this from the "+" button at the bottom of each lane.)
-- `openEditItem(item)`: populate itemModal (mode edit, itemId, title, quantity, dueDate ||
-  '', statusId, groupId, priority, assigneeIds copy, description); error ''; open.
+- `openEditItem(item, focusSection = '')`: populate itemModal (mode edit, itemId, title, quantity,
+  dueDate || '', statusId, groupId, priority, assigneeIds copy, description); error ''; open. The
+  optional `focusSection` (`'notes'` | `'activity'`) scrolls the modal body to `#item-notes` /
+  `#item-activity` after it opens (used by the card's note/activity icon buttons). `scrollItemModalTo`
+  is a cosmetic helper that safely no-ops without a DOM. The edit modal shows an **Activity**
+  section with "Item created" (`createdAt`) and, when different, "Last updated" (`updatedAt`),
+  formatted with `formatDateTime`; the Notes field is anchored at `#item-notes`.
 - `closeItemModal()`; `toggleModalAssignee(personId)`; `async saveItem()`:
   - Validate title non-empty locally (set `itemModal.error`). Build payload: trim title;
     quantity optional string; dueDate `''` → `null`; statusId/groupId numbers; priority;
@@ -439,7 +452,10 @@ Markup interactions (bound by lead's `public/index.html`):
   panels `x-show="openMenu === '…'"` with `x-transition`.
 - Board link/title opens `board` menu; its items call `switchBoard`, `openCreateBoard`, `openEditBoard`.
 - View tabs call `setView('main'|'dashboard'|'by-status'|'by-date'|'kanban')`.
-- Item card click opens edit; card action icons use `.stop` and call `openEditItem(item)` too.
+- Item card click opens edit; card action icons use `.stop`: the speech-bubble icon calls
+  `openEditItem(item, 'notes')` (opens the editor at Notes) and the pulse icon calls
+  `openEditItem(item, 'activity')` (opens the editor at Activity). Both are real shortcuts, not
+  placeholder buttons; there is no separate comments thread.
 - Search input uses `x-model="search"`; filter toggles call the methods above; sort uses `setSort`.
 - "New item" header button calls `openNewItem()`; lane "+" calls `addItemToLane(row, lane)`.
 - Sidebar section buttons call `setKanbanColumn`, `setDivideBy`, `toggleDivideBy`; options bind
@@ -510,15 +526,20 @@ reach, message the lead (or patch the markup once lead announces the markup pass
 - **Build output:** `public/app.js` and `public/styles.css` are committed generated artifacts;
   `pnpm start` works after install without a build. Run `pnpm build` after touching `src/client/**`
   or `src/styles.css`.
-- **GitHub QA:** `.github/workflows/qa.yml` runs the 54 unit tests, `pnpm audit --audit-level high`
-  and 24 browser checks (plus a screenshot capture artifact) on every push/PR;
+- **GitHub QA:** `.github/workflows/qa.yml` runs the 55 unit tests, `pnpm audit --audit-level high`
+  and 25 browser checks (plus a screenshot capture artifact) on every push/PR;
   `.github/workflows/codeql.yml` runs CodeQL
   JavaScript analysis. Dependabot security alerts are currently not enabled on the repository
   (the `gh` token lacks `admin:repo_hook` to toggle them; enable under Settings → Code security).
   The first CodeQL run reported four `js/missing-rate-limiting` alerts on
   DB/filesystem routes; they were fixed by adding global `express-rate-limit` middleware and a
-  dedicated 429 test. `pnpm test` now runs 23 API + 31 client tests, and the CI job verifies that
+  dedicated 429 test. `pnpm test` now runs 23 API + 32 client tests, and the CI job verifies that
   committed `public/` assets match a fresh build.
+- **UX completeness pass (v1.2):** the brand logo is a real home link (no longer a no-op), the
+  "Kanban" sidebar card is a real accordion (`settingsCardOpen`), card note/activity icons open the
+  editor at Notes/Activity (activity = created/last-updated, not a full audit trail), and Share
+  deep-links the active board with `#board-<id>` (hash wins over `lastBoardId` on load). The
+  e2e suite asserts all four; client tests cover hash precedence and invalid-hash fallback.
 - **Team management (v1.1):** the Team modal (`Invite / N`) now supports inline name/role edits and
   removal. The backend adds `is_current_user` to `people` with an idempotent migration for v1
   databases (the old name-based lookup would break on rename); `PATCH/DELETE /api/people/:id` were

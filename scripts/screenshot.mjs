@@ -167,7 +167,16 @@ async function run() {
       await page.waitForTimeout(300);
       await shot(page, '09-new-item-modal');
       await page.keyboard.press('Escape');
+      await page.locator('[data-testid="item-modal"]').waitFor({ state: 'hidden', timeout: 10000 });
       await page.waitForTimeout(200);
+
+      // Activity shortcut on the first card: opens the editor scrolled to Activity.
+      await page.locator('[data-testid="item-card"]').first().locator('.card-action').nth(1).click();
+      await page.locator('[data-testid="item-modal"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(600);
+      await shot(page, '20-item-activity');
+      await page.keyboard.press('Escape');
+      await page.locator('[data-testid="item-modal"]').waitFor({ state: 'hidden', timeout: 10000 });
       await context.close();
     }
 

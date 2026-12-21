@@ -22,6 +22,8 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 - **Equipo**: invita personas, **edita su nombre y rol**, elimínalas (con confirmación y sin perder los items) y asígnalas a los items. El usuario actual ("You") se puede renombrar pero no eliminar.
 - **Dashboard** con KPIs, distribución por estado, carga por persona y próximas fechas de entrega.
 - **Exportar CSV** de los items visibles (respeta búsqueda/filtros/orden).
+- **Compartir con deep link**: el botón de compartir copia la URL con `#board-<id>` del tablero activo; al abrirla se carga ese mismo proyecto (el hash tiene prioridad sobre el último tablero guardado).
+- **Notas y actividad**: el icono de nota de cada tarjeta abre el editor en **Notes**; el icono de actividad lo abre en **Activity** (creado / última actualización). El acordeón **Kanban** del panel de ajustes se puede plegar y desplegar, y el logo vuelve al inicio.
 - **Reset de datos demo** desde el menú `⋯` o desde la barra lateral.
 - **Rate limiting**: todas las rutas (API, estáticos y fallback SPA) tienen un presupuesto global de 1000 peticiones/minuto por IP; al superarlo responden `429` JSON con cabeceras `RateLimit`. Configurable con `createApp({ rateLimitMax })`.
 - **Responsive**: en móvil la barra de configuración se convierte en un drawer y los carriles se desplazan horizontalmente.
@@ -29,7 +31,7 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 
 ![Dashboard](screenshots/07-dashboard.png)
 
-Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png) · [gestión de equipo](screenshots/17-team-modal.png) · [edición inline](screenshots/18-team-edit-inline.png) · [confirmar eliminación](screenshots/19-remove-teammate-confirm.png).
+Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png) · [gestión de equipo](screenshots/17-team-modal.png) · [edición inline](screenshots/18-team-edit-inline.png) · [confirmar eliminación](screenshots/19-remove-teammate-confirm.png) · [actividad del item](screenshots/20-item-activity.png).
 
 ### Datos de ejemplo
 
@@ -80,10 +82,10 @@ La base de datos se crea y se siembra automáticamente la primera vez. Los datos
 ## Tests
 
 ```bash
-pnpm test          # API + SQLite (23) + lógica Alpine (31)  -> 54 tests, base en memoria
+pnpm test          # API + SQLite (23) + lógica Alpine (32)  -> 55 tests, base en memoria
 pnpm test:api      # solo API/SQLite  -> tests/api.test.js
 pnpm test:client   # solo lógica cliente -> src/client/__tests__/app.test.mjs
-pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (24 checks)
+pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (25 checks)
 pnpm screenshot    # Capturas de QA en screenshots/
 ```
 
@@ -97,7 +99,7 @@ El repo está conectado a GitHub Actions y a CodeQL. En cada push/PR a `main` (o
 
 | Workflow | Qué hace |
 | --- | --- |
-| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 54 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 24 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
+| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 55 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 25 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
 | **CodeQL** · [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) | Análisis estático de JavaScript/TypeScript; publica resultados en **Security → Code scanning alerts**. |
 
 - Runs de QA: https://github.com/pajaro5/boardly/actions/workflows/qa.yml
@@ -132,7 +134,7 @@ scripts/
   screenshot.mjs          Capturas con Chrome headless
 tests/
   api.test.js             Tests de API + SQLite (23 tests)
-  e2e.mjs                 Flujo completo de UI con Playwright (24 checks)
+  e2e.mjs                 Flujo completo de UI con Playwright (25 checks)
 docs/CONTRACT.md          Contrato de API, datos y estado/acciones Alpine
 .github/workflows/        QA (Actions) y CodeQL (code scanning)
 pnpm-workspace.yaml       Aprobaciones de build scripts para pnpm 11
@@ -173,7 +175,7 @@ Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. Si se s
 ## Limitaciones conocidas
 
 - App local de un solo usuario: sin autenticación, permisos ni colaboración en tiempo real.
-- Los iconos de comentario/actividad de las tarjetas abren el detalle del item; no hay hilo de comentarios ni historial de actividad.
+- No hay hilo de comentarios tipo monday: el icono de nota abre las **Notes** del item y el de actividad muestra **Activity** con creado / última actualización (no un historial detallado de cada cambio).
 - Los grupos y estados de un tablero nuevo vienen de una plantilla fija; no se pueden añadir/renombrar grupos o estados desde la UI.
 - No se han incluido *Integrate* ni *Automate* de monday.com; el foco es la gestión Kanban.
 - Las vistas son fijas (no se pueden crear vistas personalizadas).

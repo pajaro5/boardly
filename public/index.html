@@ -94,7 +94,7 @@
     <div class="app-content" x-show="!loading && !loadError">
       <header class="topbar">
         <div class="topbar-left">
-          <a class="brand" href="/" @click.prevent="closeMenus()" aria-label="Boardly home">
+          <a class="brand" href="/" aria-label="Boardly home">
             <img class="brand-mark" src="/assets/logo.svg" width="32" height="32" alt="">
             <span class="brand-name">Boardly</span>
           </a>
@@ -392,10 +392,10 @@
                                   </template>
                                 </span>
                                 <span class="card-actions">
-                                  <button class="card-action" type="button" @click.stop="openEditItem(item)" aria-label="Open item comments and details" title="Comments & details">
+                                  <button class="card-action" type="button" @click.stop="openEditItem(item, 'notes')" aria-label="Open item notes and details" title="Notes & details">
                                     <svg class="icon icon-sm"><use href="#i-comment"></use></svg>
                                   </button>
-                                  <button class="card-action" type="button" @click.stop="openEditItem(item)" aria-label="Open item activity and details" title="Activity & details">
+                                  <button class="card-action" type="button" @click.stop="openEditItem(item, 'activity')" aria-label="Open item activity and details" title="Activity & details">
                                     <svg class="icon icon-sm"><use href="#i-activity"></use></svg>
                                   </button>
                                 </span>
@@ -667,11 +667,12 @@
             </button>
           </header>
           <div class="sidebar-scroll">
-            <section class="settings-card">
-              <div class="settings-card-head">
+            <section class="settings-card" :class="{ 'is-collapsed': !settingsCardOpen }">
+              <button class="settings-card-head" type="button" @click="toggleSettingsCard()" :aria-expanded="settingsCardOpen" aria-controls="kanban-settings-body">
                 <span class="settings-card-title">Kanban</span>
-                <svg class="icon icon-sm settings-card-chevron"><use href="#i-chevron-down"></use></svg>
-              </div>
+                <svg class="icon icon-sm settings-card-chevron" :class="{ 'is-collapsed': !settingsCardOpen }"><use href="#i-chevron-down"></use></svg>
+              </button>
+              <div class="settings-card-body" id="kanban-settings-body" x-show="settingsCardOpen">
               <div class="settings-section">
                 <div class="settings-label-row">
                   <label class="settings-label" id="kanban-column-label">Kanban Column</label>
@@ -732,6 +733,7 @@
 
               <div class="settings-divider"></div>
               <p class="settings-note">Drag a card onto another lane to move it. Change <strong>Kanban Column</strong> or <strong>Divide by</strong> to reshape this view.</p>
+              </div>
             </section>
 
             <section class="settings-tip-card">
@@ -822,10 +824,28 @@
               </div>
             </div>
 
-            <div class="form-field">
+            <div class="form-field" id="item-notes">
               <label class="form-label" for="item-description">Notes</label>
               <textarea class="form-textarea" id="item-description" name="description" rows="3" x-model="itemModal.description" placeholder="Add prep notes, delivery details or anything the team should know…" maxlength="2000"></textarea>
             </div>
+
+            <section class="item-activity" id="item-activity" x-show="itemModal.mode === 'edit'" aria-label="Item activity">
+              <h3 class="item-activity-title">Activity</h3>
+              <template x-if="itemById(itemModal.itemId)">
+                <div class="item-activity-list">
+                  <div class="activity-row">
+                    <span class="activity-marker" aria-hidden="true"></span>
+                    <span class="activity-text">Item created</span>
+                    <time class="activity-time" x-text="formatDateTime((itemById(itemModal.itemId) || {}).createdAt)"></time>
+                  </div>
+                  <div class="activity-row" x-show="(itemById(itemModal.itemId) || {}).updatedAt !== (itemById(itemModal.itemId) || {}).createdAt">
+                    <span class="activity-marker activity-marker-update" aria-hidden="true"></span>
+                    <span class="activity-text">Last updated</span>
+                    <time class="activity-time" x-text="formatDateTime((itemById(itemModal.itemId) || {}).updatedAt)"></time>
+                  </div>
+                </div>
+              </template>
+            </section>
 
             <div class="modal-error" x-show="itemModal.error" role="alert">
               <svg class="icon icon-sm"><use href="#i-alert"></use></svg>

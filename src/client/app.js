@@ -254,6 +254,44 @@ function safeRemoveStorage(key) {
   }
 }
 
+/** Board id encoded in the URL hash (`#board-<id>`), used for shareable deep links. */
+function boardIdFromLocation() {
+  try {
+    if (typeof window === 'undefined' || !window || !window.location) return null;
+    let hash = typeof window.location.hash === 'string' ? window.location.hash : '';
+    if (!hash && typeof window.location.href === 'string') {
+      const index = window.location.href.indexOf('#');
+      if (index !== -1) hash = window.location.href.slice(index);
+    }
+    const match = /^#board-(\d+)$/.exec(hash);
+    return match ? toId(match[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reflect the active board in the URL (`#board-<id>`) with replaceState so
+ * Share copies a link that reopens the same project, without adding history
+ * entries or reloading. Safe no-op in tests/unsupported environments.
+ */
+function syncBoardHash(boardId) {
+  try {
+    if (typeof window === 'undefined' || !window || !window.location) return;
+    const id = toId(boardId);
+    const hash = id == null ? '' : `#board-${id}`;
+    if (window.history && typeof window.history.replaceState === 'function') {
+      const pathname = typeof window.location.pathname === 'string' ? window.location.pathname : '/';
+      const search = typeof window.location.search === 'string' ? window.location.search : '';
+      window.history.replaceState(null, '', `${pathname}${search}${hash}`);
+    } else if (window.location && typeof window.location === 'object') {
+      window.location.hash = hash;
+    }
+  } catch {
+    /* URL sync is a convenience only; never break board loading */
+  }
+}
+
 /** Desktop viewport check (true when there is no window, e.g. during tests). */
 function isDesktopViewport() {
   if (typeof window === 'undefined' || window == null) return true;
@@ -415,6 +453,7 @@ export function createAppData() {
     sortBy: 'default',
     openMenu: '',
     sidebarOpen: true,
+    settingsCardOpen: true,
     collapsedRows: [],
     dragItemId: null,
     dragOverKey: '',
@@ -760,7 +799,12 @@ export function createAppData() {
         const boards = boardsRes && Array.isArray(boardsRes.boards) ? boardsRes.boards : [];
         if (boards.length === 0) throw new Error('No boards were found. Try resetting the demo data.');
         const storedId = toId(safeGetStorage(STORAGE_BOARD));
-        const chosen = boards.find((entry) => sameId(entry.id, storedId)) || boards[0];
+        const linkedId = boardIdFromLocation();
+        // A shared link (#board-2) wins over this browser's last-used board.
+        const chosen =
+          boards.find((entry) => sameId(entry.id, linkedId)) ||
+          boards.find((entry) => sameId(entry.id, storedId)) ||
+          boards[0];
         const payload = await api.get(`/api/boards/${chosen.id}`);
         if (!payload || !payload.board) throw new Error('The board came back in an unexpected format.');
 
@@ -927,7 +971,10 @@ export function createAppData() {
 
     persistBoardId(id) {
       const boardId = toId(id);
-      if (boardId != null) safeSetStorage(STORAGE_BOARD, String(boardId));
+      if (boardId != null) {
+        safeSetStorage(STORAGE_BOARD, String(boardId));
+        syncBoardHash(boardId);
+      }
     },
 
     setDocumentTitle() {
@@ -985,6 +1032,11 @@ export function createAppData() {
     toggleSidebar() {
       this.sidebarOpen = !this.sidebarOpen;
       safeSetStorage(STORAGE_SIDEBAR, this.sidebarOpen ? '1' : '0');
+    },
+
+    /** Collapse/expand the "Kanban" settings card inside the sidebar. */
+    toggleSettingsCard() {
+      this.settingsCardOpen = !this.settingsCardOpen;
     },
 
     closeSidebar() {
@@ -1121,6 +1173,24 @@ export function createAppData() {
 
     formatDateLong(iso) {
       return formatDateLongValue(iso);
+    },
+
+    /** Local date + time for the Activity section, e.g. "Dec 20, 2026, 6:42 PM". */
+    formatDateTime(iso) {
+      if (!iso) return '';
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return '';
+      try {
+        return new Intl.DateTimeFormat('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        }).format(date);
+      } catch {
+        return date.toLocaleString();
+      }
     },
 
     /** Due date before today's local midnight and not in a completed status. */
@@ -1675,7 +1745,7 @@ export function createAppData() {
       this.openNewItem(context);
     },
 
-    openEditItem(item) {
+    openEditItem(item, focusSection = '') {
       this.closeMenus();
       let source = item;
       if (source != null && typeof source !== 'object') {
@@ -1708,6 +1778,37 @@ export function createAppData() {
         error: '',
         saving: false,
       };
+      // The card's notes/activity icons open the same editor scrolled to that
+      // section; card/table clicks open it at the top.
+      if (focusSection) this.scrollItemModalTo(focusSection);
+    },
+
+    /** Scroll the item modal body to the Notes or Activity section (cosmetic, safe). */
+    scrollItemModalTo(section) {
+      const targetId = section === 'activity' ? 'item-activity' : 'item-notes';
+      const run = () => {
+        try {
+          if (typeof document === 'undefined' || !document || typeof document.getElementById !== 'function') return;
+          const target = document.getElementById(targetId);
+          if (target && typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }
+        } catch {
+          /* purely cosmetic */
+        }
+      };
+      try {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            run();
+            requestAnimationFrame(run);
+          });
+        } else {
+          setTimeout(run, 40);
+        }
+      } catch {
+        run();
+      }
     },
 
     closeItemModal() {
@@ -1924,6 +2025,7 @@ export function createAppData() {
       this.filterGroupIds = [];
       this.sortBy = 'default';
       safeRemoveStorage(STORAGE_BOARD);
+      syncBoardHash(null);
       this.resetTransientUi();
       await this.loadApp();
       if (this.loadError) this.showToast(this.loadError, 'error');

@@ -255,6 +255,40 @@ async function main() {
       await page.locator('.widget-sidebar').waitFor({ state: 'hidden', timeout });
       await page.locator('[data-testid="settings-toggle"]').click();
       await page.locator('.widget-sidebar').waitFor({ state: 'visible', timeout });
+
+      // The "Kanban" settings card is a real accordion, not a decorative chevron.
+      await page.locator('.settings-card-head').click();
+      await page.locator('#kanban-settings-body').waitFor({ state: 'hidden', timeout });
+      assert.equal(await page.locator('.settings-card-head').getAttribute('aria-expanded'), 'false');
+      assert.equal(await page.locator('[data-testid="divide-by-btn"]').isVisible(), false);
+      await page.locator('.settings-card-head').click();
+      await page.locator('#kanban-settings-body').waitFor({ state: 'visible', timeout });
+      assert.equal(await page.locator('.settings-card-head').getAttribute('aria-expanded'), 'true');
+      assert.equal(await page.locator('[data-testid="divide-by-btn"]').isVisible(), true);
+    });
+
+    await step('card notes and activity shortcuts open the editor at the matching section', async () => {
+      const card = page.locator('[data-testid="item-card"]').filter({ hasText: 'Cinnamon-Maple Morning Buns' });
+      const actions = card.locator('.card-action');
+      assert.equal(await actions.count(), 2);
+
+      await actions.nth(0).click();
+      await page.locator('[data-testid="item-modal"]').waitFor({ state: 'visible', timeout });
+      await page.locator('#item-notes').waitFor({ state: 'visible', timeout });
+      assert.equal(await page.locator('#item-description').isVisible(), true);
+      assert.match(await page.locator('#item-description').inputValue(), /Warm spiced buns/);
+      await page.keyboard.press('Escape');
+      await page.locator('[data-testid="item-modal"]').waitFor({ state: 'hidden', timeout });
+
+      await actions.nth(1).click();
+      await page.locator('[data-testid="item-modal"]').waitFor({ state: 'visible', timeout });
+      await page.locator('#item-activity').waitFor({ state: 'visible', timeout });
+      const activityText = await page.locator('#item-activity').innerText();
+      assert.match(activityText, /activity/i);
+      assert.match(activityText, /Item created/);
+      assert.match(activityText, /Last updated/);
+      await page.keyboard.press('Escape');
+      await page.locator('[data-testid="item-modal"]').waitFor({ state: 'hidden', timeout });
     });
 
     await step('copies the board link and confirms with a toast', async () => {
@@ -263,6 +297,7 @@ async function main() {
       assert.match(await page.locator('[data-testid="toast"]').innerText(), /Board link copied/i);
       const copied = await page.evaluate(() => navigator.clipboard.readText());
       assert.ok(copied.startsWith(baseUrl), `clipboard should contain the board URL, got: ${copied}`);
+      assert.match(copied, /#board-1$/, 'the shared link should target the active board');
     });
 
     await step('search narrows cards and clearing restores the board', async () => {
@@ -496,6 +531,20 @@ async function main() {
       );
       assert.deepEqual(await visibleGroupTitles(page), ['Sprint 1', 'Sprint 2']);
       assert.equal(await page.locator('[data-testid="lane"]:visible').count(), 10);
+      assert.equal(new URL(page.url()).hash, '#board-2', 'switching boards updates the deep link hash');
+
+      // The hash wins over the browser's last-used board, so a shared link opens
+      // the right project even on another machine/profile.
+      await page.evaluate(() => localStorage.setItem('boardly.lastBoardId', '1'));
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForSelector('[data-testid="kanban-view"]', { state: 'visible', timeout: 15000 });
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="board-title"]')?.textContent.includes('Spring Product Launch')
+          && document.querySelectorAll('[data-testid="item-card"]').length === 8,
+        null,
+        { timeout },
+      );
+      assert.equal(new URL(page.url()).hash, '#board-2');
 
       await page.locator('[data-testid="board-title"]').click();
       await page.locator('[data-testid="board-menu"]').waitFor({ state: 'visible', timeout });
@@ -507,6 +556,7 @@ async function main() {
         { timeout },
       );
       assert.deepEqual(await visibleGroupTitles(page), ['Feb Week 1', 'Feb Week 2']);
+      assert.equal(new URL(page.url()).hash, '#board-1');
     });
 
     await step('uses Main Table, Group By Status, Grouped by Date and Dashboard views', async () => {

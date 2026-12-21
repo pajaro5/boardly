@@ -2565,6 +2565,30 @@ test('exportCsv: filename, headers, filtering, date/name formatting and escaped 
   assert.equal(server.calls.filter((call) => call.method === 'POST').length, 0, 'export never writes to the API');
 });
 
+test('deep links: #board-2 wins over lastBoardId and board switches update the hash', async (t) => {
+  const { routes } = boardServer({ 1: board1Payload(), 2: board2Payload() });
+  const { app, store } = boot(t, routes, {
+    storage: { 'boardly.lastBoardId': '1' },
+    windowWidth: 1280,
+    href: 'http://127.0.0.1:3000/#board-2',
+  });
+  await app.loadApp();
+  assert.equal(app.board.id, 2, 'the shared link hash takes precedence over the stored board');
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '2');
+
+  await app.switchBoard(1);
+  assert.equal(app.board.id, 1);
+  assert.equal(globalThis.window.location.hash, '#board-1');
+  assert.equal(store.storage.getItem('boardly.lastBoardId'), '1');
+
+  // A stale/unknown hash falls back to the stored board and rewrites the hash.
+  globalThis.window.location.hash = '#board-999';
+  store.storage.setItem('boardly.lastBoardId', '2');
+  await app.loadApp();
+  assert.equal(app.board.id, 2);
+  assert.equal(globalThis.window.location.hash, '#board-2');
+});
+
 test('shareBoard copies the current URL, tolerates clipboard failure and toasts', async (t) => {
   const { routes } = boardServer({ 1: board1Payload() });
   const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' }, windowWidth: 1280, href: 'http://127.0.0.1:3000/?board=1' });
@@ -2791,4 +2815,12 @@ test('constants and getters exposed to markup: boardIcons, sortOptions, options 
   assert.deepEqual(fresh.confirmDialog, { open: false, type: '', personId: null, title: '', message: '', confirmLabel: 'Confirm', tone: 'danger' });
   assert.equal(fresh.inviteModal.editingId, null);
   assert.equal(fresh.inviteModal.editSaving, false);
+  assert.equal(fresh.settingsCardOpen, true);
+  fresh.toggleSettingsCard();
+  assert.equal(fresh.settingsCardOpen, false);
+  fresh.toggleSettingsCard();
+  assert.equal(fresh.settingsCardOpen, true);
+  assert.ok(fresh.formatDateTime('2027-02-03T14:05:00.000Z').length > 0);
+  assert.equal(fresh.formatDateTime(''), '');
+  assert.equal(fresh.formatDateTime('not-a-date'), '');
 });
