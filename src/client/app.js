@@ -352,11 +352,30 @@ function blankBoardModal() {
 }
 
 function blankInviteModal() {
-  return { open: false, name: '', role: '', error: '', saving: false };
+  return {
+    open: false,
+    name: '',
+    role: '',
+    error: '',
+    saving: false,
+    editingId: null,
+    editName: '',
+    editRole: '',
+    editError: '',
+    editSaving: false,
+  };
 }
 
 function blankConfirmDialog() {
-  return { open: false, type: '', title: '', message: '', confirmLabel: 'Confirm', tone: 'danger' };
+  return {
+    open: false,
+    type: '',
+    personId: null,
+    title: '',
+    message: '',
+    confirmLabel: 'Confirm',
+    tone: 'danger',
+  };
 }
 
 /* ----------------------- Module-scoped runtime state ----------------------- */
@@ -1428,9 +1447,11 @@ export function createAppData() {
     },
 
     closeInviteModal() {
-      if (this.inviteModal.saving) return;
+      if (!this.inviteModal || this.inviteModal.saving || this.inviteModal.editSaving) return;
       this.inviteModal.open = false;
       this.inviteModal.error = '';
+      this.inviteModal.editingId = null;
+      this.inviteModal.editError = '';
     },
 
     async submitInvite() {
@@ -1471,6 +1492,140 @@ export function createAppData() {
       } finally {
         modal.saving = false;
       }
+    },
+
+    /**
+     * Apply an updated person to every local copy (team list, current user,
+     * item assignee chips) so the UI reflects a rename immediately even if the
+     * follow-up board refresh fails.
+     */
+    applyPersonUpdate(person) {
+      if (!person || person.id == null) return;
+      this.people = (this.people || []).map((entry) =>
+        sameId(entry.id, person.id) ? { ...entry, ...person } : entry,
+      );
+      if (this.currentUser && sameId(this.currentUser.id, person.id)) {
+        this.currentUser = { ...this.currentUser, ...person };
+      }
+      this.items = (this.items || []).map((item) => {
+        const ids = Array.isArray(item.assigneeIds) ? item.assigneeIds : [];
+        if (!ids.some((entry) => sameId(entry, person.id))) return item;
+        const assignees = (Array.isArray(item.assignees) ? item.assignees : []).map((entry) =>
+          entry && sameId(entry.id, person.id) ? { ...entry, ...person } : entry,
+        );
+        return { ...item, assignees };
+      });
+    },
+
+    /** Inline-edit a teammate from the team list (name + role). */
+    startEditPerson(person) {
+      const source = person && typeof person === 'object' ? person : this.personById(person);
+      if (!source) return;
+      this.inviteModal.editingId = source.id;
+      this.inviteModal.editName = source.name || '';
+      this.inviteModal.editRole = source.role || '';
+      this.inviteModal.editError = '';
+      this.inviteModal.editSaving = false;
+      this.inviteModal.error = '';
+    },
+
+    cancelEditPerson() {
+      if (!this.inviteModal || this.inviteModal.editSaving) return;
+      this.inviteModal.editingId = null;
+      this.inviteModal.editName = '';
+      this.inviteModal.editRole = '';
+      this.inviteModal.editError = '';
+    },
+
+    async savePersonEdit() {
+      const modal = this.inviteModal;
+      if (!modal || modal.editSaving || modal.editingId == null) return;
+      const personId = toId(modal.editingId);
+      if (personId == null) return;
+      const name = String(modal.editName == null ? '' : modal.editName).trim();
+      const role = String(modal.editRole == null ? '' : modal.editRole).trim();
+      if (!name) {
+        modal.editError = 'Full name is required.';
+        return;
+      }
+      if (name.length > 80) {
+        modal.editError = 'Name must be 80 characters or fewer.';
+        return;
+      }
+      if (role.length > 60) {
+        modal.editError = 'Role must be 60 characters or fewer.';
+        return;
+      }
+
+      modal.editSaving = true;
+      modal.editError = '';
+      try {
+        // A blank role is normalised to "Team member" by the API.
+        const res = await api.patch(`/api/people/${personId}`, { name, role });
+        const person = res && res.person;
+        if (!person) throw new Error('The server returned an unexpected response.');
+        this.applyPersonUpdate(person);
+        modal.editingId = null;
+        modal.editName = '';
+        modal.editRole = '';
+        modal.editError = '';
+        await this.reloadBoardState();
+        this.showToast('Teammate updated');
+      } catch (error) {
+        if (this.inviteModal === modal) {
+          modal.editError = toErrorMessage(error, 'Could not update that teammate. Please try again.');
+        }
+      } finally {
+        if (this.inviteModal === modal) modal.editSaving = false;
+      }
+    },
+
+    /** Ask for confirmation before removing a teammate (the current user is protected). */
+    requestDeletePerson(person) {
+      const source = person && typeof person === 'object' ? person : this.personById(person);
+      if (!source || (this.currentUser && sameId(this.currentUser.id, source.id))) return;
+      const assignedCount = (this.items || []).filter(
+        (item) => Array.isArray(item.assigneeIds) && item.assigneeIds.some((id) => sameId(id, source.id)),
+      ).length;
+      const assignedCopy = assignedCount > 0
+        ? ` and unassigned from ${assignedCount} ${assignedCount === 1 ? 'item' : 'items'}`
+        : '';
+      this.closeMenus();
+      this.confirmDialog = {
+        open: true,
+        type: 'delete-person',
+        personId: source.id,
+        title: 'Remove teammate?',
+        message: `"${source.name}" will be removed from the workspace${assignedCopy}. This action cannot be undone.`,
+        confirmLabel: 'Remove teammate',
+        tone: 'danger',
+      };
+    },
+
+    async performDeletePerson(personId) {
+      const id = toId(personId);
+      if (id == null) return;
+      if (this.currentUser && sameId(this.currentUser.id, id)) return;
+      try {
+        await api.delete(`/api/people/${id}`);
+      } catch (error) {
+        this.showToast(toErrorMessage(error, 'Could not remove that teammate. Please try again.'), 'error');
+        return;
+      }
+      this.people = (this.people || []).filter((person) => !sameId(person.id, id));
+      this.items = (this.items || []).map((item) => {
+        const ids = Array.isArray(item.assigneeIds) ? item.assigneeIds : [];
+        if (!ids.some((entry) => sameId(entry, id))) return item;
+        return {
+          ...item,
+          assignees: (Array.isArray(item.assignees) ? item.assignees : []).filter((person) => !sameId(person.id, id)),
+          assigneeIds: ids.filter((entry) => !sameId(entry, id)),
+        };
+      });
+      this.selectedPersonIds = (this.selectedPersonIds || []).filter((entry) => !sameId(entry, id));
+      if (this.inviteModal && sameId(this.inviteModal.editingId, id)) this.cancelEditPerson();
+      await this.reloadBoardState();
+      this.showToast('Teammate removed');
     },
 
     /* -------------------------------- Items ------------------------------ */
@@ -1695,6 +1850,7 @@ export function createAppData() {
     async runConfirmedAction() {
       if (confirmBusy) return;
       const type = this.confirmDialog ? this.confirmDialog.type : '';
+      const personId = this.confirmDialog ? this.confirmDialog.personId : null;
       if (!type) {
         this.closeConfirm();
         return;
@@ -1704,6 +1860,7 @@ export function createAppData() {
       try {
         if (type === 'delete-item') await this.performDeleteItem();
         else if (type === 'delete-board') await this.performDeleteBoard();
+        else if (type === 'delete-person') await this.performDeletePerson(personId);
         else if (type === 'reset-data') await this.performReset();
       } finally {
         confirmBusy = false;

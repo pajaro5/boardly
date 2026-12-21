@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { SEED_BOARDS, SEED_PEOPLE } from './seed.js';
+import { CURRENT_USER_NAME, SEED_BOARDS, SEED_PEOPLE } from './seed.js';
 import { initialsFor } from './people.js';
 
 /**
@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS people (
   role TEXT NOT NULL DEFAULT 'Team member',
   initials TEXT NOT NULL,
   color TEXT NOT NULL,
-  avatar_url TEXT
+  avatar_url TEXT,
+  is_current_user INTEGER NOT NULL DEFAULT 0 CHECK (is_current_user IN (0, 1))
 );
 
 CREATE TABLE IF NOT EXISTS boards (
@@ -87,8 +88,25 @@ export function openDatabase(dbPath) {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA);
+  migrateSchema(db);
   ensureSeeded(db);
   return db;
+}
+
+/**
+ * Small, idempotent migrations for databases created by earlier versions.
+ *
+ * v1 identified the current user by the literal name "Alex Morgan", so renaming
+ * that person would lose the "You" identity and deleting them would leave the
+ * app without a current user. The flag column keeps the identity stable and lets
+ * the API protect the current user from removal.
+ */
+function migrateSchema(db) {
+  const columns = db.prepare('PRAGMA table_info(people)').all().map((row) => row.name);
+  if (!columns.includes('is_current_user')) {
+    db.exec('ALTER TABLE people ADD COLUMN is_current_user INTEGER NOT NULL DEFAULT 0');
+    db.prepare('UPDATE people SET is_current_user = 1 WHERE name = ?').run(CURRENT_USER_NAME);
+  }
 }
 
 /**
@@ -123,7 +141,7 @@ export function resetDemoData(db) {
 
 function insertDemoData(db) {
   const insertPerson = db.prepare(
-    'INSERT INTO people (name, role, initials, color, avatar_url) VALUES (?, ?, ?, ?, ?)',
+    'INSERT INTO people (name, role, initials, color, avatar_url, is_current_user) VALUES (?, ?, ?, ?, ?, ?)',
   );
   const personIds = new Map();
   for (const person of SEED_PEOPLE) {
@@ -133,6 +151,7 @@ function insertDemoData(db) {
       initialsFor(person.name),
       person.color,
       person.avatarUrl ?? null,
+      person.name === CURRENT_USER_NAME ? 1 : 0,
     );
     personIds.set(person.name, Number(info.lastInsertRowid));
   }

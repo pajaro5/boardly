@@ -1460,3 +1460,125 @@ test('rate limiting returns JSON 429 with rate-limit headers once the per-IP bud
     assertError(await call(baseUrl, 'GET', '/boards/42', undefined, { Accept: 'text/html' }), 429);
   });
 });
+
+test('PATCH people edits name/role, recomputes initials and updates assignments and the current user', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // Rename Ruby (id 1): initials recompute, colour/avatar stay, assignments refresh.
+    const ruby = expectJson(
+      await call(baseUrl, 'PATCH', '/api/people/1', { name: 'Ruby Stone', role: 'Head baker' }),
+    ).person;
+    assert.deepEqual(ruby, {
+      id: 1,
+      name: 'Ruby Stone',
+      role: 'Head baker',
+      initials: 'RS',
+      color: '#e8827c',
+      avatarUrl: '/assets/avatars/ruby.jpg',
+    });
+
+    let board = expectJson(await call(baseUrl, 'GET', '/api/boards/1'));
+    assert.equal(board.people[0].name, 'Ruby Stone');
+    assert.deepEqual(board.items[0].assignees, [ruby]);
+    assert.deepEqual(board.items[0].assigneeIds, [1]);
+
+    // Omitted fields stay unchanged; a blank role falls back to the default.
+    assert.equal(
+      expectJson(await call(baseUrl, 'PATCH', '/api/people/1', { role: '   ' })).person.role,
+      'Team member',
+    );
+    const noop = expectJson(await call(baseUrl, 'PATCH', '/api/people/1', {})).person;
+    assert.equal(noop.name, 'Ruby Stone');
+    assert.equal(noop.role, 'Team member');
+    assert.equal(noop.initials, 'RS');
+
+    // Renaming the current user keeps currentUser pointing at the same person
+    // (the flag, not the literal "Alex Morgan" name, is the identity).
+    const alex = expectJson(await call(baseUrl, 'PATCH', '/api/people/6', { name: 'Alex Rivera' })).person;
+    assert.equal(alex.name, 'Alex Rivera');
+    assert.equal(alex.initials, 'AR');
+    board = expectJson(await call(baseUrl, 'GET', '/api/boards/1'));
+    assert.deepEqual(board.currentUser, alex);
+    assert.equal(board.currentUser.id, 6);
+
+    // Boards that reference the renamed people return the new name/initials.
+    const board2 = expectJson(await call(baseUrl, 'GET', '/api/boards/2'));
+    assert.deepEqual(board2.items[0].assignees.map((person) => person.name), ['Alex Rivera', 'Grace Holloway']);
+    assert.equal(board2.currentUser.name, 'Alex Rivera');
+
+    // The renamed current user is still protected from removal.
+    assertError(
+      await call(baseUrl, 'DELETE', '/api/people/6'),
+      400,
+      'The current user cannot be removed.',
+    );
+  });
+});
+
+test('PATCH/DELETE people validate input, cascade assignments and protect the current user', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = expectJson(await call(baseUrl, 'GET', '/api/boards/1'));
+
+    // Invalid updates leave state untouched.
+    for (const [body, expected] of [
+      [{ name: '   ' }, 400],
+      [{ name: 'N'.repeat(81) }, 400],
+      [{ name: 42 }, 400],
+      [{ role: 'R'.repeat(61) }, 400],
+      [{ role: 12 }, 400],
+      [{ role: null }, 400],
+    ]) {
+      assertError(await call(baseUrl, 'PATCH', '/api/people/1', body), expected);
+    }
+    assertError(await call(baseUrl, 'PATCH', '/api/people/999', { name: 'Ghost' }), 404, 'Person not found.');
+    assertError(await call(baseUrl, 'PATCH', '/api/people/nope', { name: 'Ghost' }), 404);
+
+    const unchanged = expectJson(await call(baseUrl, 'GET', '/api/boards/1'));
+    assert.deepEqual(unchanged.people, before.people);
+
+    // Deleting Miles (id 2, assigned on both boards) removes him from every
+    // assignment while leaving the items themselves intact.
+    const deleted = expectJson(await call(baseUrl, 'DELETE', '/api/people/2'));
+    assert.deepEqual(deleted, { ok: true });
+    const board = expectJson(await call(baseUrl, 'GET', '/api/boards/1'));
+    assert.equal(board.people.length, 5);
+    assert.ok(!board.people.some((person) => person.id === 2));
+    assert.equal(board.meta.teamCount, 5);
+    for (const item of board.items) {
+      assert.ok(!item.assigneeIds.includes(2), `item ${item.id} should not reference deleted person 2`);
+      assert.ok(item.assignees.every((person) => person.id !== 2));
+      assert.deepEqual(item.assigneeIds, item.assignees.map((person) => person.id));
+    }
+    assert.deepEqual(
+      board.items.find((item) => item.id === 2).assignees.map((person) => person.name),
+      ['Grace Holloway'],
+    );
+    // Miles is also assigned on the second board; the cascade is global.
+    const board2 = expectJson(await call(baseUrl, 'GET', '/api/boards/2'));
+    for (const item of board2.items) {
+      assert.ok(!item.assigneeIds.includes(2));
+      assert.ok(item.assignees.every((person) => person.id !== 2));
+    }
+
+    // Current user deletion is blocked; unknown/invalid ids are 404.
+    assertError(await call(baseUrl, 'DELETE', '/api/people/6'), 400, 'The current user cannot be removed.');
+    assertError(await call(baseUrl, 'DELETE', '/api/people/999'), 404, 'Person not found.');
+    assertError(await call(baseUrl, 'DELETE', '/api/people/0'), 404);
+    assertError(await call(baseUrl, 'DELETE', '/api/people/abc'), 404);
+
+    // Invited people can be edited and removed too.
+    const invited = expectJson(await call(baseUrl, 'POST', '/api/people', { name: 'Jamie Rivera', role: 'QA' }), 201).person;
+    const edited = expectJson(await call(baseUrl, 'PATCH', `/api/people/${invited.id}`, { name: 'Jamie Stone' })).person;
+    assert.equal(edited.name, 'Jamie Stone');
+    assert.equal(edited.initials, 'JS');
+    assert.equal(edited.role, 'QA');
+    expectJson(await call(baseUrl, 'DELETE', `/api/people/${invited.id}`));
+    assertError(await call(baseUrl, 'DELETE', `/api/people/${invited.id}`), 404, 'Person not found.');
+
+    // Reset brings the original six people and the current-user flag back.
+    expectJson(await call(baseUrl, 'POST', '/api/reset'));
+    const reset = expectJson(await call(baseUrl, 'GET', '/api/boards/1'));
+    assert.equal(reset.people.length, 6);
+    assert.deepEqual(reset.currentUser, EXPECTED_PEOPLE[5]);
+    assert.ok(reset.items.some((item) => item.assignees.some((person) => person.id === 2)));
+  });
+});

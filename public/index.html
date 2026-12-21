@@ -132,7 +132,7 @@
           </div>
         </div>
         <div class="topbar-right">
-          <button class="topbar-btn invite-btn" type="button" @click="openInviteModal()">
+          <button class="topbar-btn invite-btn" type="button" @click="openInviteModal()" title="Manage team &amp; invites">
             <svg class="icon icon-sm"><use href="#i-users"></use></svg>
             <span>Invite <span class="invite-count">/ <span x-text="people.length"></span></span></span>
           </button>
@@ -902,28 +902,28 @@
       </div>
     </div>
 
-    <!-- Invite modal -->
+    <!-- Team & invites modal -->
     <div class="modal-backdrop" data-testid="invite-modal-backdrop" x-show="inviteModal.open" x-transition.opacity @click.self="closeInviteModal()">
       <div class="modal-card modal-sm invite-modal" data-testid="invite-modal" role="dialog" aria-modal="true" aria-labelledby="invite-modal-title">
         <header class="modal-header">
           <div>
             <span class="modal-eyebrow">Team</span>
-            <h2 class="modal-title" id="invite-modal-title">Invite a teammate</h2>
+            <h2 class="modal-title" id="invite-modal-title">Team &amp; invites</h2>
           </div>
-          <button class="icon-btn modal-close" type="button" @click="closeInviteModal()" aria-label="Close invite dialog" title="Close">
+          <button class="icon-btn modal-close" type="button" @click="closeInviteModal()" aria-label="Close team dialog" title="Close">
             <svg class="icon"><use href="#i-x"></use></svg>
           </button>
         </header>
-        <form @submit.prevent="submitInvite()" novalidate>
-          <div class="modal-body">
-            <div class="invite-team">
-              <div class="invite-team-heading">
-                <span>People in this workspace</span>
-                <span class="count-pill" x-text="people.length"></span>
-              </div>
-              <div class="invite-team-list">
-                <template x-for="person in people" :key="person.id">
-                  <div class="invite-person">
+        <div class="modal-body">
+          <div class="invite-team">
+            <div class="invite-team-heading">
+              <span>People in this workspace</span>
+              <span class="count-pill" x-text="people.length"></span>
+            </div>
+            <div class="invite-team-list">
+              <template x-for="person in people" :key="person.id">
+                <div class="invite-person" :class="{ 'is-editing': inviteModal.editingId === person.id }">
+                  <div class="invite-person-main" x-show="inviteModal.editingId !== person.id">
                     <span class="avatar avatar-sm">
                       <template x-if="person.avatarUrl"><img :src="person.avatarUrl" :alt="person.name"></template>
                       <template x-if="!person.avatarUrl"><span class="avatar-fallback" :style="'background:' + person.color" x-text="person.initials"></span></template>
@@ -933,10 +933,36 @@
                       <span class="invite-person-role" x-text="person.role"></span>
                     </span>
                     <span class="invite-person-you" x-show="currentUser && person.id === currentUser.id">You</span>
+                    <span class="invite-person-actions">
+                      <button class="invite-person-action" type="button" @click="startEditPerson(person)" :aria-label="'Edit ' + person.name" title="Edit teammate" data-testid="edit-person-btn">
+                        <svg class="icon icon-sm"><use href="#i-edit"></use></svg>
+                      </button>
+                      <button class="invite-person-action invite-person-action-danger" type="button" x-show="!currentUser || person.id !== currentUser.id" @click="requestDeletePerson(person)" :aria-label="'Remove ' + person.name" title="Remove teammate" data-testid="remove-person-btn">
+                        <svg class="icon icon-sm"><use href="#i-trash"></use></svg>
+                      </button>
+                    </span>
                   </div>
-                </template>
-              </div>
+                  <form class="invite-edit-form" x-show="inviteModal.editingId === person.id" @submit.prevent="savePersonEdit()" novalidate>
+                    <div class="invite-edit-fields">
+                      <input class="form-input invite-edit-input" type="text" x-model="inviteModal.editName" placeholder="Full name" aria-label="Full name" maxlength="80" autocomplete="off" data-testid="edit-person-name">
+                      <input class="form-input invite-edit-input" type="text" x-model="inviteModal.editRole" placeholder="Role" aria-label="Role" maxlength="60" autocomplete="off" data-testid="edit-person-role">
+                    </div>
+                    <div class="invite-edit-actions">
+                      <button class="btn btn-secondary btn-sm" type="button" @click="cancelEditPerson()" :disabled="inviteModal.editSaving">Cancel</button>
+                      <button class="btn btn-primary btn-sm" type="submit" data-testid="edit-person-save" :disabled="inviteModal.editSaving">
+                        <span x-show="!inviteModal.editSaving">Save</span>
+                        <span x-show="inviteModal.editSaving">Saving…</span>
+                      </button>
+                    </div>
+                    <div class="invite-edit-error" x-show="inviteModal.editError" role="alert" x-text="inviteModal.editError"></div>
+                  </form>
+                </div>
+              </template>
             </div>
+          </div>
+
+          <div class="invite-add-heading">Invite someone new</div>
+          <form class="invite-add-form" id="invite-add-form" @submit.prevent="submitInvite()" novalidate>
             <div class="form-row form-row-2">
               <div class="form-field">
                 <label class="form-label" for="invite-name">Full name <span class="required" aria-hidden="true">*</span></label>
@@ -947,23 +973,23 @@
                 <input class="form-input" id="invite-role" name="role" type="text" x-model="inviteModal.role" placeholder="e.g. Pastry chef" maxlength="60" autocomplete="off">
               </div>
             </div>
-            <p class="field-hint">Invited teammates appear in every board's assignee picker right away.</p>
+            <p class="field-hint">New teammates appear in every board's assignee picker right away.</p>
             <div class="modal-error" x-show="inviteModal.error" role="alert">
               <svg class="icon icon-sm"><use href="#i-alert"></use></svg>
               <span x-text="inviteModal.error"></span>
             </div>
+          </form>
+        </div>
+        <footer class="modal-footer">
+          <div class="modal-footer-left"></div>
+          <div class="modal-footer-right">
+            <button class="btn btn-secondary" type="button" @click="closeInviteModal()">Close</button>
+            <button class="btn btn-primary" type="submit" form="invite-add-form" data-testid="invite-submit-btn" :disabled="inviteModal.saving">
+              <span x-show="!inviteModal.saving">Invite teammate</span>
+              <span x-show="inviteModal.saving">Inviting…</span>
+            </button>
           </div>
-          <footer class="modal-footer">
-            <div class="modal-footer-left"></div>
-            <div class="modal-footer-right">
-              <button class="btn btn-secondary" type="button" @click="closeInviteModal()">Cancel</button>
-              <button class="btn btn-primary" type="submit" data-testid="invite-submit-btn" :disabled="inviteModal.saving">
-                <span x-show="!inviteModal.saving">Invite teammate</span>
-                <span x-show="inviteModal.saving">Inviting…</span>
-              </button>
-            </div>
-          </footer>
-        </form>
+        </footer>
       </div>
     </div>
 

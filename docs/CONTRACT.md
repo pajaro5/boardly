@@ -97,7 +97,9 @@ Notes:
   `assignees`. Invited people have `avatarUrl: null` (UI falls back to coloured initials).
 - `dueDate` is `YYYY-MM-DD` or `null`. `quantity` / `description` are strings (possibly empty).
 - `priority` is always one of `High`, `Medium`, `Low`.
-- People are global across boards; `currentUser` is Alex Morgan.
+- People are global across boards. `currentUser` is the seeded Alex Morgan row, tracked internally by
+  an `is_current_user` flag (not by name), so renaming the current user keeps the identity. The flag
+  is never exposed in the person shape; the API continues to return `people` + `currentUser` as above.
 
 ### Endpoints
 
@@ -114,6 +116,8 @@ Notes:
 | DELETE | `/api/items/:id` | — | `{ ok: true }` |
 | GET | `/api/people` | — | `{ people }` |
 | POST | `/api/people` | `{ name, role? }` | **201** `{ person }` (new teammate, `avatarUrl: null`) |
+| PATCH | `/api/people/:id` | any subset of `{ name, role }` | `{ person }` (recomputes `initials` on rename; colour/avatar unchanged) |
+| DELETE | `/api/people/:id` | — | `{ ok: true }` (cascades `item_assignees`; 400 for the current user) |
 | POST | `/api/reset` | — | `{ ok: true }` — wipes and re-seeds the demo data |
 
 Validation / behaviour:
@@ -137,12 +141,21 @@ Validation / behaviour:
   `Done` (`#00c875`), `Stuck` (`#e2445c`), positions in that order; settings `status` /
   `divideEnabled: true` / `divideBy: "group"`; no items. Icon default `📋`.
 - Deleting the only board → 400. Deleting a board cascades its groups/statuses/items.
+- People PATCH/DELETE: `PATCH /api/people/:id` accepts any subset of `{ name, role }`; `name`
+  trimmed 1–80, `role` string ≤ 60 and a blank role normalises to `"Team member"`, omitted fields
+  stay unchanged, `initials` is recomputed from the (new) name, colour and avatar never change;
+  `{}` returns the person unchanged. Unknown/non-numeric ids → 404 `"Person not found."`.
+  `DELETE /api/people/:id` returns `{ ok: true }` and cascades the person's rows in `item_assignees`
+  (items themselves remain); deleting the current user → 400 `{ error: "The current user cannot be removed." }`.
+  Renames are reflected in every board payload because assignees are joined from `people` on read;
+  the seeded current user is protected by the `is_current_user` flag, so a rename never loses it.
 - Reset: deletes all rows and re-seeds the two demo boards with deterministic data; IDs start
   again at 1. Reset also happens automatically only when the database has zero boards.
 - Keep it local/simple: synchronous better-sqlite3 access is fine. Enable `PRAGMA foreign_keys = ON`.
 - Tests (`tests/api.test.js`, Node built-in test runner) must cover: health, board state shape,
   item create/update/move append/delete, invalid input cases, settings conflict rule,
-  board create/update/delete (incl. last-board rule), people invite, reset, 404s, rate limiting
+  board create/update/delete (incl. last-board rule), people invite/edit/delete (initials,
+  assignment cascade, current-user protection), reset, 404s, rate limiting
   (`rateLimitMax`, 429 JSON + headers for API and static/fallback), and that a fresh
   DB gets seeded only once. Use `createApp({ dbPath: ':memory:' })` + `app.listen(0)` or an
   ephemeral temp file; never touch `data/boardly.db`.
@@ -228,8 +241,9 @@ itemModal: { open:false, mode:'create', itemId:null, title:'', quantity:'', dueD
              statusId:null, groupId:null, priority:'Medium', assigneeIds:[], description:'',
              error:'', saving:false },
 boardModal: { open:false, mode:'create', name:'', icon:'📋', error:'', saving:false },
-inviteModal: { open:false, name:'', role:'', error:'', saving:false },
-confirmDialog: { open:false, type:'', title:'', message:'', confirmLabel:'Confirm', tone:'danger' },
+inviteModal: { open:false, name:'', role:'', error:'', saving:false,
+               editingId:null, editName:'', editRole:'', editError:'', editSaving:false },
+confirmDialog: { open:false, type:'', personId:null, title:'', message:'', confirmLabel:'Confirm', tone:'danger' },
 toast: { show:false, message:'', tone:'success' }   // tone: 'success' | 'info' | 'error'
 ```
 
@@ -358,6 +372,25 @@ People:
 - `openInviteModal()` (resets fields, opens), `closeInviteModal()`, `async submitInvite()`:
   validate name locally; POST `/api/people` `{ name, role }`; push person into `people`; close;
   toast "Teammate invited"; on error set `inviteModal.error`.
+- `startEditPerson(person)`: enter inline edit mode for one team row (seed `editName`/`editRole`,
+  clear `editError`, set `editingId`). `cancelEditPerson()`: leave edit mode (guarded while saving).
+- `async savePersonEdit()`: validate locally (name required ≤80, role ≤60); PATCH
+  `/api/people/:id` `{ name, role }` (blank role allowed → API normalises to "Team member"); on
+  success `applyPersonUpdate(person)` (team list, `currentUser`, item assignee copies), leave edit
+  mode, `reloadBoardState()` to refresh from SQLite, toast "Teammate updated"; on error keep the
+  editor open and set `inviteModal.editError`; `editSaving` guards double submits.
+- `applyPersonUpdate(person)`: local sync helper for renames (people, currentUser if same id, item
+  assignees); used before the follow-up board refresh so the UI never shows stale names.
+- `requestDeletePerson(person)`: ignore the current user; open confirmDialog type `delete-person`
+  with `personId`, title "Remove teammate?", confirmLabel "Remove teammate" and a message that
+  mentions how many items the person is assigned to. `performDeletePerson(personId)` (internal):
+  DELETE `/api/people/:id`; remove from `people`, strip from item assignees/assigneeIds and
+  `selectedPersonIds`; keep the Team modal open; refresh board state; toast "Teammate removed";
+  failure → error toast and no local removal.
+- `runConfirmedAction()` dispatches `delete-person` with the captured `confirmDialog.personId`
+  (in addition to the existing delete-item/delete-board/reset-data actions). The Team modal lists
+  every person with an inline edit button and (except for the current user) a remove button; the
+  current user shows the "You" pill instead of a remove button.
 
 Items:
 - `openNewItem(context = {})`: reset itemModal (mode create), defaults: first group, first status,
@@ -477,14 +510,23 @@ reach, message the lead (or patch the markup once lead announces the markup pass
 - **Build output:** `public/app.js` and `public/styles.css` are committed generated artifacts;
   `pnpm start` works after install without a build. Run `pnpm build` after touching `src/client/**`
   or `src/styles.css`.
-- **GitHub QA:** `.github/workflows/qa.yml` runs the 51 unit tests, `pnpm audit --audit-level high`
-  and 23 browser checks (plus a screenshot capture artifact) on every push/PR;
+- **GitHub QA:** `.github/workflows/qa.yml` runs the 54 unit tests, `pnpm audit --audit-level high`
+  and 24 browser checks (plus a screenshot capture artifact) on every push/PR;
   `.github/workflows/codeql.yml` runs CodeQL
   JavaScript analysis. Dependabot security alerts are currently not enabled on the repository
   (the `gh` token lacks `admin:repo_hook` to toggle them; enable under Settings → Code security).
   The first CodeQL run reported four `js/missing-rate-limiting` alerts on
   DB/filesystem routes; they were fixed by adding global `express-rate-limit` middleware and a
-  dedicated 429 test. `pnpm test` now runs 21 API + 30 client tests, and the CI job verifies that
+  dedicated 429 test. `pnpm test` now runs 23 API + 31 client tests, and the CI job verifies that
   committed `public/` assets match a fresh build.
+- **Team management (v1.1):** the Team modal (`Invite / N`) now supports inline name/role edits and
+  removal. The backend adds `is_current_user` to `people` with an idempotent migration for v1
+  databases (the old name-based lookup would break on rename); `PATCH/DELETE /api/people/:id` were
+  added, the current user cannot be deleted, and deleting a person cascades `item_assignees`.
+  Inline forms live inside the team list, so the "Invite someone new" form is separate and the
+  footer's invite button uses `form="invite-add-form"` (nested forms are invalid HTML). Inline edit
+  rows are `.invite-person.is-editing`; the row actions are `.invite-person-action` buttons.
+  `screenshots/17-team-modal.png`, `18-team-edit-inline.png`, `19-remove-teammate-confirm.png`
+  show the new flow, and e2e covers edit + rename-current-user + remove-with-cascade.
 - **CI Chrome:** `tests/e2e.mjs` and `scripts/screenshot.mjs` pass `--no-sandbox` and
   `--disable-dev-shm-usage` when `CI=true`, and auto-detect Chrome/Edge (or `CHROME_PATH`).

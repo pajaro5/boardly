@@ -5,7 +5,7 @@
  * Usage:
  *   node scripts/screenshot.mjs                 # starts a throwaway server and captures the standard set
  *   node scripts/screenshot.mjs --url http://127.0.0.1:3000  # use an already-running server
- *   node scripts/screenshot.mjs --out screenshots/design --only kanban,table,dashboard
+ *   node scripts/screenshot.mjs --out screenshots/design --only kanban,table,dashboard,states,team,mobile
  *
  * Screenshots land in ./screenshots by default.
  */
@@ -168,6 +168,31 @@ async function run() {
       await shot(page, '09-new-item-modal');
       await page.keyboard.press('Escape');
       await page.waitForTimeout(200);
+      await context.close();
+    }
+
+    if (wants('team')) {
+      const { context, page } = await openPage(browser, { width: 1600, height: 1000 });
+      await page.locator('.invite-btn').click();
+      await page.locator('[data-testid="invite-modal"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(350);
+      await shot(page, '17-team-modal');
+
+      const rubyRow = page.locator('.invite-person').filter({ hasText: 'Ruby Lancaster' });
+      await rubyRow.locator('[data-testid="edit-person-btn"]').click();
+      await rubyRow.locator('[data-testid="edit-person-name"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(250);
+      await shot(page, '18-team-edit-inline');
+      await rubyRow.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await page.waitForTimeout(250);
+
+      const milesRow = page.locator('.invite-person').filter({ hasText: 'Miles Whitaker' });
+      await milesRow.locator('[data-testid="remove-person-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(250);
+      await shot(page, '19-remove-teammate-confirm');
+      await page.keyboard.press('Escape');
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
       await context.close();
     }
 

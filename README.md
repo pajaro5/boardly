@@ -19,7 +19,7 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 - **Buscar, filtrar y ordenar**: búsqueda de texto, filtro por persona, estado, prioridad y grupo; orden por nombre, fecha de entrega, prioridad o posición.
 - **Widget settings**: elige qué campo define las columnas (*Status* o *Priority*), activa/desactiva **Divide by** y divide por *Group*, *Status* o *Priority*. Los ajustes se guardan por tablero.
 - **Múltiples tableros**: cambia de proyecto, crea tableros nuevos (con dos grupos y cinco estados por defecto), renómbralos, cámbiales el icono o bórralos.
-- **Equipo**: invita personas y asígnalas a los items.
+- **Equipo**: invita personas, **edita su nombre y rol**, elimínalas (con confirmación y sin perder los items) y asígnalas a los items. El usuario actual ("You") se puede renombrar pero no eliminar.
 - **Dashboard** con KPIs, distribución por estado, carga por persona y próximas fechas de entrega.
 - **Exportar CSV** de los items visibles (respeta búsqueda/filtros/orden).
 - **Reset de datos demo** desde el menú `⋯` o desde la barra lateral.
@@ -29,7 +29,7 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 
 ![Dashboard](screenshots/07-dashboard.png)
 
-Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png).
+Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png) · [gestión de equipo](screenshots/17-team-modal.png) · [edición inline](screenshots/18-team-edit-inline.png) · [confirmar eliminación](screenshots/19-remove-teammate-confirm.png).
 
 ### Datos de ejemplo
 
@@ -39,6 +39,14 @@ Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshot
 | **Spring Product Launch** 🚀 | Sprint 1, Sprint 2 | Not started, In progress, In review, Done, Stuck | 8 |
 
 Personas: Ruby Lancaster, Miles Whitaker, Grace Holloway, Finn Wallace, Nora Winslow y Alex Morgan (usuario actual). Las fechas de entrega son de febrero/marzo de 2027 para que el tablero de ejemplo siga siendo útil.
+
+### Cómo editar colaboradores
+
+1. Pulsa **Invite / N** en la esquina superior derecha para abrir **Team & invites**.
+2. En la fila de cada persona, pulsa el **lápiz** para editar su **nombre y rol** en línea; **Save** guarda y **Cancel** descarta. Los cambios se ven al instante en el equipo, en las tarjetas y en los filtros.
+3. Pulsa la **papelera** para eliminar a alguien. Se pide confirmación y se indica de cuántos items se le va a desasignar; los items se conservan. La persona **You** (usuario actual) se puede renombrar, pero no eliminar.
+4. Para invitar a alguien nuevo, usa el formulario **Invite someone new** y pulsa **Invite teammate**.
+5. Para asignar o desasignar a alguien de una tarea, abre la tarjeta y usa **Assigned to**; para filtrar por persona, usa **Person** en la barra de herramientas.
 
 ## Cómo ejecutarla
 
@@ -72,10 +80,10 @@ La base de datos se crea y se siembra automáticamente la primera vez. Los datos
 ## Tests
 
 ```bash
-pnpm test          # API + SQLite (21) + lógica Alpine (30)  -> 51 tests, base en memoria
+pnpm test          # API + SQLite (23) + lógica Alpine (31)  -> 54 tests, base en memoria
 pnpm test:api      # solo API/SQLite  -> tests/api.test.js
 pnpm test:client   # solo lógica cliente -> src/client/__tests__/app.test.mjs
-pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (23 checks)
+pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (24 checks)
 pnpm screenshot    # Capturas de QA en screenshots/
 ```
 
@@ -89,7 +97,7 @@ El repo está conectado a GitHub Actions y a CodeQL. En cada push/PR a `main` (o
 
 | Workflow | Qué hace |
 | --- | --- |
-| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 51 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 23 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
+| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 54 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 24 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
 | **CodeQL** · [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) | Análisis estático de JavaScript/TypeScript; publica resultados en **Security → Code scanning alerts**. |
 
 - Runs de QA: https://github.com/pajaro5/boardly/actions/workflows/qa.yml
@@ -123,8 +131,8 @@ scripts/
   build.mjs               Tailwind CLI + esbuild
   screenshot.mjs          Capturas con Chrome headless
 tests/
-  api.test.js             Tests de API + SQLite (21 tests)
-  e2e.mjs                 Flujo completo de UI con Playwright (23 checks)
+  api.test.js             Tests de API + SQLite (23 tests)
+  e2e.mjs                 Flujo completo de UI con Playwright (24 checks)
 docs/CONTRACT.md          Contrato de API, datos y estado/acciones Alpine
 .github/workflows/        QA (Actions) y CodeQL (code scanning)
 pnpm-workspace.yaml       Aprobaciones de build scripts para pnpm 11

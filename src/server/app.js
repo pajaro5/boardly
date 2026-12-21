@@ -204,6 +204,27 @@ function listPeople(db) {
     .map(personShape);
 }
 
+/**
+ * The signed-in user. The flag column survives renames (v1 compared the literal
+ * name "Alex Morgan"); fall back to the seed name and then the first person so an
+ * upgraded/edited database always yields a usable current user.
+ */
+function getCurrentUserRow(db) {
+  return (
+    db.prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE is_current_user = 1 ORDER BY id ASC LIMIT 1`).get() ??
+    db.prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE name = ? ORDER BY id ASC LIMIT 1`).get(CURRENT_USER_NAME) ??
+    db.prepare(`SELECT ${PERSON_COLUMNS} FROM people ORDER BY id ASC LIMIT 1`).get() ??
+    null
+  );
+}
+
+function requirePersonRow(db, rawId) {
+  const id = parseRouteId(rawId);
+  const row = id == null ? null : db.prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE id = ?`).get(id);
+  if (!row) throw new HttpError(404, 'Person not found.');
+  return row;
+}
+
 function mapBoard(row) {
   return {
     id: row.id,
@@ -308,7 +329,8 @@ function buildBoardPayload(db, boardRow) {
   const assigneesByItem = assigneesForBoard(db, boardId);
   const items = itemRows.map((row) => mapItem(row, assigneesByItem.get(row.id) ?? []));
   const people = listPeople(db);
-  const currentUser = people.find((person) => person.name === CURRENT_USER_NAME) ?? null;
+  const currentRow = getCurrentUserRow(db);
+  const currentUser = currentRow ? personShape(currentRow) : null;
 
   return {
     board: mapBoard(boardRow),
@@ -719,6 +741,45 @@ export function createApp({ dbPath, publicDir, rateLimitMax } = {}) {
       .prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE id = ?`)
       .get(Number(info.lastInsertRowid));
     res.status(201).json({ person: personShape(person) });
+  });
+
+  api.patch('/people/:id', (req, res) => {
+    const person = requirePersonRow(db, req.params.id);
+    const body = readBodyObject(req);
+    const hasName = Object.prototype.hasOwnProperty.call(body, 'name');
+    const hasRole = Object.prototype.hasOwnProperty.call(body, 'role');
+    if (!hasName && !hasRole) {
+      res.json({ person: personShape(person) });
+      return;
+    }
+
+    let name = person.name;
+    let role = person.role;
+    if (hasName) name = readName(body.name, 'Name');
+    if (hasRole) {
+      const normalized = normalizeRole(body.role);
+      if (normalized === null) throw badRequest('Role must be a string.');
+      if (normalized.length > MAX_ROLE_LENGTH) {
+        throw badRequest(`Role must be ${MAX_ROLE_LENGTH} characters or fewer.`);
+      }
+      role = normalized;
+    }
+
+    db.prepare('UPDATE people SET name = ?, role = ?, initials = ? WHERE id = ?')
+      .run(name, role, initialsFor(name), person.id);
+    const updated = db.prepare(`SELECT ${PERSON_COLUMNS} FROM people WHERE id = ?`).get(person.id);
+    res.json({ person: personShape(updated) });
+  });
+
+  api.delete('/people/:id', (req, res) => {
+    const person = requirePersonRow(db, req.params.id);
+    const current = getCurrentUserRow(db);
+    if (current && current.id === person.id) {
+      throw badRequest('The current user cannot be removed.');
+    }
+    // item_assignees.person_id cascades, so the person disappears from every item.
+    db.prepare('DELETE FROM people WHERE id = ?').run(person.id);
+    res.json({ ok: true });
   });
 
   // Reset -------------------------------------------------------------------

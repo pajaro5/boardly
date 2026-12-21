@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    Boardly â€” design system & page styles
    Bright, friendly monday.com-inspired workspace: #f6f7fb canvas, white
    chrome, hairline #e6e9ef borders, primary #0073ea, Figtree.
@@ -3812,6 +3812,130 @@ svg {
   letter-spacing: 0.03em;
   line-height: 1.4;
   text-transform: uppercase;
+}
+
+/* Team management: per-row actions + inline edit */
+.invite-team-list {
+  max-height: 252px;
+}
+
+.invite-person {
+  align-items: stretch;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.invite-person-main {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 9px;
+  min-width: 0;
+}
+
+.invite-person-actions {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 1px;
+  margin-left: 1px;
+}
+
+.invite-person-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #6b6f80;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.invite-person-action:hover {
+  background: #eef0f6;
+  color: #323338;
+}
+
+.invite-person-action-danger:hover {
+  background: #fdecef;
+  color: #c92a42;
+}
+
+.invite-person-action:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.invite-person.is-editing {
+  padding: 7px 6px;
+  background: #fff;
+  box-shadow: inset 0 0 0 1px #dce3f0;
+}
+
+.invite-edit-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.invite-edit-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.invite-edit-input {
+  height: 34px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+.invite-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.invite-edit-actions .btn-sm {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+.invite-edit-error {
+  color: #c92a42;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.invite-add-heading {
+  margin: 14px 2px 8px;
+  color: #676879;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.4;
+  text-transform: uppercase;
+}
+
+.invite-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (max-width: 380px) {
+  .invite-edit-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Confirm dialog */

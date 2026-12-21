@@ -589,6 +589,78 @@ async function main() {
       await page.locator('[data-testid="item-modal"]').waitFor({ state: 'hidden', timeout });
     });
 
+    await step('edits teammates inline (including the current user) and removes a teammate with confirmation', async () => {
+      await page.locator('.invite-btn').click();
+      await page.locator('[data-testid="invite-modal"]').waitFor({ state: 'visible', timeout });
+
+      // Edit Ruby: rename + role, reflected in the team list and on cards.
+      let row = page.locator('.invite-person').filter({ hasText: 'Ruby Lancaster' });
+      await row.locator('[data-testid="edit-person-btn"]').click();
+      await row.locator('[data-testid="edit-person-name"]').waitFor({ state: 'visible', timeout });
+      await row.locator('[data-testid="edit-person-name"]').fill('Ruby Stone');
+      await row.locator('[data-testid="edit-person-role"]').fill('Head baker');
+      await row.locator('[data-testid="edit-person-save"]').click();
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('.invite-person-name')).some((el) => el.textContent === 'Ruby Stone'),
+        null,
+        { timeout },
+      );
+      await page.waitForTimeout(350);
+      const rubyRow = page.locator('.invite-person').filter({ hasText: 'Ruby Stone' });
+      assert.match(await rubyRow.innerText(), /Head baker/);
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-testid="item-card"]')).some((card) => card.textContent.includes('Ruby Stone')),
+        null,
+        { timeout },
+      );
+      assert.equal(await page.locator('[data-testid="item-card"]').filter({ hasText: 'Ruby Lancaster' }).count(), 0);
+
+      // The current user cannot be removed (no remove button), but can be renamed.
+      let alexRow = page.locator('.invite-person').filter({ hasText: 'Alex Morgan' });
+      assert.equal(await alexRow.locator('[data-testid="remove-person-btn"]').isVisible(), false);
+      await alexRow.locator('[data-testid="edit-person-btn"]').click();
+      await alexRow.locator('[data-testid="edit-person-name"]').fill('Alex Rivera');
+      await alexRow.locator('[data-testid="edit-person-save"]').click();
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('.invite-person-name')).some((el) => el.textContent === 'Alex Rivera'),
+        null,
+        { timeout },
+      );
+      await page.waitForTimeout(350);
+      assert.match(await page.locator('.topbar-avatar').getAttribute('title'), /Alex Rivera/);
+      const alexRiveraRow = page.locator('.invite-person').filter({ hasText: 'Alex Rivera' });
+      assert.equal(await alexRiveraRow.locator('[data-testid="remove-person-btn"]').isVisible(), false);
+      assert.match(await alexRiveraRow.innerText(), /you/i);
+
+      // Remove Miles: confirmation mentions assignments; chips and counts update.
+      const milesRow = page.locator('.invite-person').filter({ hasText: 'Miles Whitaker' });
+      await milesRow.locator('[data-testid="remove-person-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'visible', timeout });
+      assert.match(await page.locator('#confirm-title').innerText(), /Remove teammate/);
+      assert.match(await page.locator('#confirm-message').innerText(), /Miles Whitaker/);
+      assert.match(await page.locator('#confirm-message').innerText(), /unassigned from 3 items/);
+      await page.locator('[data-testid="confirm-action-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'hidden', timeout });
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('.invite-person-name')).every((el) => el.textContent !== 'Miles Whitaker'),
+        null,
+        { timeout },
+      );
+      await page.waitForTimeout(350);
+      await page.waitForFunction(
+        () => /Invite\s*\/\s*6/.test(document.querySelector('.invite-btn')?.textContent || ''),
+        null,
+        { timeout },
+      );
+      assert.equal(await page.locator('[data-testid="invite-modal"]').isVisible(), true);
+      const savory = page.locator('[data-testid="item-card"]').filter({ hasText: 'Savory Puff Pastry Twists' });
+      assert.ok(!(await savory.innerText()).includes('Miles Whitaker'));
+      assert.match(await savory.innerText(), /Grace Holloway/);
+
+      await page.locator('[data-testid="invite-modal"]').getByRole('button', { name: 'Close', exact: true }).click();
+      await page.locator('[data-testid="invite-modal"]').waitFor({ state: 'hidden', timeout });
+    });
+
     await step('creates a board, sees its empty template, then deletes it and returns to ABC', async () => {
       await page.locator('[data-testid="board-title"]').click();
       await page.locator('[data-testid="board-menu"]').waitFor({ state: 'visible', timeout });

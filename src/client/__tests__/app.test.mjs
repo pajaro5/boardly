@@ -1814,6 +1814,163 @@ test('invite flow: local validation, payload, people update, errors', async (t) 
   assert.equal(app.inviteModal.error, '');
 });
 
+test('people: inline edit updates team/current user/assignments; removal asks for confirmation and cascades', async (t) => {
+  const state = { payload: board1Payload(), failPatch: null, failDelete: null };
+  const syncAssignee = (id, patch) => {
+    for (const item of state.payload.items) {
+      if (!item.assigneeIds.includes(id)) continue;
+      item.assignees = item.assignees.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry));
+    }
+  };
+  const routes = {
+    'GET /api/boards': () => ({
+      boards: [{
+        id: 1,
+        name: state.payload.board.name,
+        icon: state.payload.board.icon,
+        itemCount: state.payload.items.length,
+        updatedAt: state.payload.board.updatedAt,
+      }],
+    }),
+    'GET /api/boards/1': () => structuredClone(state.payload),
+    'PATCH /api/people/1': ({ body }) => {
+      if (state.failPatch) return fail(400, state.failPatch);
+      const entry = state.payload.people.find((person) => person.id === 1);
+      entry.name = body.name;
+      entry.role = body.role ? body.role : 'Team member';
+      entry.initials = 'RS';
+      syncAssignee(1, entry);
+      return { person: structuredClone(entry) };
+    },
+    'PATCH /api/people/6': ({ body }) => {
+      const entry = state.payload.people.find((person) => person.id === 6);
+      entry.name = body.name;
+      entry.role = body.role ? body.role : 'Team member';
+      entry.initials = 'AR';
+      syncAssignee(6, entry);
+      state.payload.currentUser = structuredClone(entry);
+      return { person: structuredClone(entry) };
+    },
+    'DELETE /api/people/2': () => {
+      if (state.failDelete) return fail(400, state.failDelete);
+      state.payload.people = state.payload.people.filter((person) => person.id !== 2);
+      for (const item of state.payload.items) {
+        item.assignees = item.assignees.filter((person) => person.id !== 2);
+        item.assigneeIds = item.assigneeIds.filter((id) => id !== 2);
+      }
+      return { ok: true };
+    },
+    'DELETE /api/people/4': () => {
+      if (state.failDelete) return fail(400, state.failDelete);
+      state.payload.people = state.payload.people.filter((person) => person.id !== 4);
+      for (const item of state.payload.items) {
+        item.assignees = item.assignees.filter((person) => person.id !== 4);
+        item.assigneeIds = item.assigneeIds.filter((id) => id !== 4);
+      }
+      return { ok: true };
+    },
+  };
+  const { app, server } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' } });
+  await app.loadApp();
+  app.openInviteModal();
+  assert.equal(app.inviteModal.open, true);
+
+  // Inline edit: local validation, request shape, local sync and board refresh.
+  app.startEditPerson(app.people[0]);
+  assert.equal(app.inviteModal.editingId, 1);
+  assert.equal(app.inviteModal.editName, 'Ruby Lancaster');
+  assert.equal(app.inviteModal.editRole, 'Lead baker');
+  const patchesBefore = server.calls.filter((call) => call.method === 'PATCH').length;
+  app.inviteModal.editName = '   ';
+  await app.savePersonEdit();
+  assert.match(app.inviteModal.editError, /Full name is required/);
+  assert.equal(app.inviteModal.editingId, 1);
+  assert.equal(server.calls.filter((call) => call.method === 'PATCH').length, patchesBefore);
+
+  app.inviteModal.editName = '  Ruby Stone  ';
+  app.inviteModal.editRole = 'Head baker';
+  await app.savePersonEdit();
+  const patchCall = server.calls.filter((call) => call.method === 'PATCH' && call.url === '/api/people/1').at(-1);
+  assert.deepEqual(patchCall.body, { name: 'Ruby Stone', role: 'Head baker' });
+  assert.equal(app.inviteModal.editingId, null);
+  assert.equal(app.inviteModal.open, true);
+  assert.equal(app.people[0].name, 'Ruby Stone');
+  assert.equal(app.people[0].initials, 'RS');
+  assert.equal(app.items.find((item) => item.id === 1).assignees[0].name, 'Ruby Stone');
+  assert.equal(app.toast.message, 'Teammate updated');
+
+  // Editing the current user keeps the "You" identity on the same person id.
+  app.startEditPerson(app.currentUser);
+  app.inviteModal.editName = 'Alex Rivera';
+  app.inviteModal.editRole = 'PM';
+  await app.savePersonEdit();
+  assert.equal(app.currentUser.id, 6);
+  assert.equal(app.currentUser.name, 'Alex Rivera');
+  assert.equal(app.currentUser.initials, 'AR');
+  assert.equal(app.people.find((person) => person.id === 6).name, 'Alex Rivera');
+
+  // API error keeps the inline editor open with the server's message.
+  state.failPatch = 'Name already taken.';
+  app.startEditPerson(app.people[0]);
+  app.inviteModal.editName = 'Ruby Conflict';
+  await app.savePersonEdit();
+  assert.equal(app.inviteModal.editError, 'Name already taken.');
+  assert.equal(app.inviteModal.editingId, 1);
+  assert.equal(app.inviteModal.editSaving, false);
+  assert.equal(app.people[0].name, 'Ruby Stone');
+  state.failPatch = null;
+  app.cancelEditPerson();
+  assert.equal(app.inviteModal.editingId, null);
+
+  // The current user is never offered for removal / never deleted.
+  const deletesBefore = server.calls.filter((call) => call.method === 'DELETE').length;
+  app.requestDeletePerson(app.currentUser);
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(server.calls.filter((call) => call.method === 'DELETE').length, deletesBefore);
+
+  // Removing Miles (assigned to items 2 and 3): confirm message, cascade, filter cleanup.
+  app.selectedPersonIds = [2, 1];
+  app.requestDeletePerson(app.people.find((person) => person.id === 2));
+  assert.equal(app.confirmDialog.open, true);
+  assert.equal(app.confirmDialog.type, 'delete-person');
+  assert.equal(app.confirmDialog.personId, 2);
+  assert.equal(app.confirmDialog.confirmLabel, 'Remove teammate');
+  assert.match(
+    app.confirmDialog.message,
+    /"Miles Whitaker" will be removed from the workspace and unassigned from 2 items/,
+  );
+  await app.runConfirmedAction();
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.confirmDialog.type, '');
+  assert.equal(app.people.some((person) => person.id === 2), false);
+  assert.deepEqual(
+    app.items.find((item) => item.id === 2).assignees.map((person) => person.name),
+    ['Grace Holloway'],
+  );
+  assert.ok(!app.items.some((item) => item.assigneeIds.includes(2)));
+  assert.deepEqual(app.selectedPersonIds, [1]);
+  assert.equal(app.inviteModal.open, true);
+  assert.equal(app.toast.message, 'Teammate removed');
+
+  // Delete failure: the person stays, error toast, modal remains open.
+  state.failDelete = 'Could not remove.';
+  app.requestDeletePerson(app.people.find((person) => person.id === 4));
+  await app.runConfirmedAction();
+  assert.equal(app.people.some((person) => person.id === 4), true);
+  assert.equal(app.toast.tone, 'error');
+  assert.match(app.toast.message, /Could not remove/);
+  assert.equal(app.inviteModal.open, true);
+
+  // Closing is blocked while an inline save is in flight.
+  app.startEditPerson(app.people[0]);
+  app.inviteModal.editSaving = true;
+  app.closeInviteModal();
+  assert.equal(app.inviteModal.open, true);
+  app.inviteModal.editSaving = false;
+  app.closeInviteModal();
+  assert.equal(app.inviteModal.open, false);
+});
+
 /* -------------------------------------------------------------------------- */
 /* Settings                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -2631,5 +2788,7 @@ test('constants and getters exposed to markup: boardIcons, sortOptions, options 
   assert.equal(fresh.boardModal.mode, 'create');
   assert.equal(fresh.boardModal.icon, '📋');
   assert.equal(fresh.inviteModal.open, false);
-  assert.deepEqual(fresh.confirmDialog, { open: false, type: '', title: '', message: '', confirmLabel: 'Confirm', tone: 'danger' });
+  assert.deepEqual(fresh.confirmDialog, { open: false, type: '', personId: null, title: '', message: '', confirmLabel: 'Confirm', tone: 'danger' });
+  assert.equal(fresh.inviteModal.editingId, null);
+  assert.equal(fresh.inviteModal.editSaving, false);
 });
