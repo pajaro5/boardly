@@ -526,14 +526,14 @@ reach, message the lead (or patch the markup once lead announces the markup pass
 - **Build output:** `public/app.js` and `public/styles.css` are committed generated artifacts;
   `pnpm start` works after install without a build. Run `pnpm build` after touching `src/client/**`
   or `src/styles.css`.
-- **GitHub QA:** `.github/workflows/qa.yml` runs the 55 unit tests, `pnpm audit --audit-level high`
-  and 25 browser checks (plus a screenshot capture artifact) on every push/PR;
+- **GitHub QA:** `.github/workflows/qa.yml` runs the 71 unit tests, `pnpm audit --audit-level high`
+  and 26 browser checks (plus a screenshot capture artifact) on every push/PR;
   `.github/workflows/codeql.yml` runs CodeQL
   JavaScript analysis. Dependabot security alerts are currently not enabled on the repository
   (the `gh` token lacks `admin:repo_hook` to toggle them; enable under Settings → Code security).
   The first CodeQL run reported four `js/missing-rate-limiting` alerts on
   DB/filesystem routes; they were fixed by adding global `express-rate-limit` middleware and a
-  dedicated 429 test. `pnpm test` now runs 23 API + 32 client tests, and the CI job verifies that
+  dedicated 429 test. `pnpm test` now runs 32 API + 39 client tests, and the CI job verifies that
   committed `public/` assets match a fresh build.
 - **UX completeness pass (v1.2):** the brand logo is a real home link (no longer a no-op), the
   "Kanban" sidebar card is a real accordion (`settingsCardOpen`), card note/activity icons open the
@@ -551,3 +551,188 @@ reach, message the lead (or patch the markup once lead announces the markup pass
   show the new flow, and e2e covers edit + rename-current-user + remove-with-cascade.
 - **CI Chrome:** `tests/e2e.mjs` and `scripts/screenshot.mjs` pass `--no-sandbox` and
   `--disable-dev-shm-usage` when `CI=true`, and auto-detect Chrome/Edge (or `CHROME_PATH`).
+
+## v1.3 — Structure management: phases (groups) & columns (statuses)
+
+Users must be able to create, rename, recolor, reorder and delete a board's **phases** (groups,
+swimlanes) and **columns** (statuses, lanes). Priorities stay fixed (High/Medium/Low). All
+structure endpoints return the **full board-state payload** (same shape as `GET /api/boards/:id`)
+so the client can apply them with `applyBoardPayload`; they never change `board.kanbanColumn`,
+`divideBy`, item titles, assignees, etc.
+
+### API (all under `/api/boards/:id`, board 404 → `"Board not found."`)
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| POST | `/groups` | `{ name, color? }` | **201** board payload; new group appended (max position + 1) |
+| PATCH | `/groups/:groupId` | any subset of `{ name, color }` | board payload; `{}` returns state unchanged |
+| DELETE | `/groups/:groupId` | — | board payload; items in the group move to the first remaining group; 400 if it is the only group |
+| POST | `/groups/order` | `{ groupIds: [ids in new order] }` | board payload |
+| POST | `/statuses` | `{ name, color? }` | **201** board payload; new status appended |
+| PATCH | `/statuses/:statusId` | any subset of `{ name, color }` | board payload |
+| DELETE | `/statuses/:statusId` | — | board payload; items in the status move to the first remaining status; 400 if it is the only status |
+| POST | `/statuses/order` | `{ statusIds: [ids in new order] }` | board payload |
+
+Rules:
+- **Name:** required trimmed string, 1–60 chars. Duplicate names are rejected case-insensitively
+  within the same board and kind: 400 `"A phase with that name already exists."` /
+  `"A column with that name already exists."` (renaming to the same name with different case is
+  allowed). Errors for missing/invalid name: 400 `"Name is required."` /
+  `"Name must be 60 characters or fewer."` / `"Name must be a string."` (when not a string).
+- **Color:** optional on create (default = first color of the palette below not already used by an
+  entry of that kind, else `palette[count % palette.length]`); optional on PATCH (omitted = keep).
+  If supplied it must match `/^#[0-9a-fA-F]{6}$/`, stored lowercase; otherwise 400
+  `"Color must be a hex value like #579bfc."` (null/empty string/other type included).
+  Palette: `['#579bfc', '#00c875', '#fdab3d', '#a25ddc', '#e2445c', '#c4c4c4', '#0086c0',
+  '#ffcb00', '#9cd326', '#ff7575']`.
+- **Not found:** unknown, non-numeric or other-board group/status id → 404 `"Phase not found."` /
+  `"Column not found."`.
+- **Delete last:** 400 `"A board needs at least one phase."` / `"A board needs at least one column."`.
+  The delete button is disabled/hidden in the UI when only one remains.
+- **Delete with items:** in a transaction, move every item whose `group_id`/`status_id` is the
+  deleted one to the first remaining group/status (by position, id tiebreak); keep the item's
+  `position` and all other fields; bump the moved items' `updated_at`; then delete the entry.
+  `group_id`/`status_id` references remain valid (no cascade of items). The confirmation dialog
+  tells the user how many items move and where.
+- **Create:** `position = max(position of that kind) + 1`; `id` autoincrement; board `updated_at`
+  is bumped. **PATCH** bumps board `updated_at`. **Order:** body must be an array of numbers that is
+  an exact permutation (every id exactly once) of the board's existing ids for that kind; else 400
+  `"groupIds must list every phase exactly once."` / `"statusIds must list every column exactly
+  once."` (all/duplicates/unknown/missing/extra, non-array, non-number ids included). Applies
+  position = index in the array and bumps board
+  `updated_at`. **Reorder** only changes positions; group/status lists in the payload are always
+  ordered by position then id.
+- **DELETE response** does not require a body; `200` board payload (so the UI can verify moved
+  items). Item PATCH/board PATCH semantics are unchanged.
+- Existing API tests expecting exact groups/statuses arrays and `board.updatedAt` before structure
+  changes remain valid; new tests may assert updatedAt bumps after structure mutations. Board
+  create defaults are unchanged (`Phase 1`/`Phase 2`, five statuses). Seed/reset is unchanged.
+- `createApp` helpers: add `STRUCTURE_COLORS` (exported from seed.js or app.js) and use it for
+  both defaults. `MAX_STRUCTURE_NAME_LENGTH = 60`.
+
+### Alpine state / methods (exact names)
+
+State additions:
+```js
+structureModalOpen: false,
+structureBusy: false,            // true while an add/edit/reorder/delete request is in flight
+structureEdit: { kind:'', id:null, name:'', color:'#579bfc', error:'', saving:false },
+newPhase:  { name:'', color:'#579bfc', error:'', saving:false },
+newColumn: { name:'', color:'#579bfc', error:'', saving:false },
+```
+Constants: `structureColors` = the 10-color palette above. Default new-entry colors = first unused
+palette color for that kind (same rule as the API); refresh the add-form color after a successful
+add/delete. `confirmDialog` gains `structureKind: null` and `structureId: null` (initial/null);
+existing `personId` stays. `blankConfirmDialog` includes all three nulls.
+
+Methods:
+- `openStructureModal()`: close menus, reset edit/add forms (name/error cleared, default colors),
+  `structureModalOpen = true`, `structureBusy = false`. `closeStructureModal()`: ignore while
+  `structureEdit.saving || newPhase.saving || newColumn.saving`; else close and reset error/edit.
+- `startEditStructure(kind, entry)` (`kind`: `'group' | 'status'`): set `structureEdit` to that
+  entry's name/color, error '', saving false. `cancelEditStructure()`: clear kind/id/error (guard
+  while saving).
+- `async saveStructureEdit()`: validate name locally (required/≤60); PATCH
+  `/api/boards/:id/groups/:id` or `/statuses/:id` with `{ name, color }`; on success
+  `applyBoardPayload(payload)`, close edit, toast `"Phase updated"` / `"Column updated"`; on error
+  set `structureEdit.error` (from server) and keep edit open. `saving` guards double submit.
+- `async addPhase()` / `async addColumn()`: validate name locally; POST `/groups` or `/statuses`
+  with `{ name, color }`; on success apply payload, reset the add form (name '', error '',
+  color = next unused palette color for that kind), toast `"Phase added"` / `"Column added"`; on
+  error set `newPhase.error` / `newColumn.error`. `saving` guards double submit.
+- `async moveStructure(kind, index, delta)`: compute the new order by swapping the entry at
+  `index` with `index + delta` in the current ordered list (`groups`/`statuses`); POST
+  `/groups/order` with `{ groupIds }` or `/statuses/order` with `{ statusIds }`; apply payload;
+  toast `"Order updated"`; on error toast the server message (or fallback) and keep state.
+  Guard while `structureBusy`; set/clear it in `finally`. No-op if out of bounds.
+- `requestDeleteStructure(kind, entry)`: if only one entry of that kind, ignore; compute
+  `itemCount` (items whose groupId/statusId matches) and destination = first other entry in
+  order; open confirmDialog type `delete-structure` with `structureKind`, `structureId`, title
+  `"Delete phase?"` / `"Delete column?"`, confirmLabel `"Delete phase"` / `"Delete column"`,
+  tone danger, message `"\"<name>\" will be deleted."` + (count > 0 ? ` <n> item(s) will move to
+  \"<destination>\".` : '') + `" This action cannot be undone."` (singular/plural correctly).
+  `performDeleteStructure(kind, id)` (internal): DELETE endpoint; `applyBoardPayload(payload)`;
+  remove the id from `filterGroupIds`/`filterStatusIds`; cancel edit if it targets the deleted
+  entry; keep the structure modal open; on error error toast and change nothing. Toast
+  `"Phase deleted"` / `"Column deleted"`.
+- `runConfirmedAction()` captures `structureKind`/`structureId` alongside `personId` before
+  `closeConfirm()` and dispatches `delete-structure` to `performDeleteStructure`.
+- `onEscape()` order: openMenu → confirm → itemModal → boardModal → structureModal → inviteModal →
+  mobile sidebar. `resetTransientUi()` resets `structureModalOpen=false`, `structureBusy=false`,
+  `structureEdit` (blank), `newPhase`/`newColumn` (blank). Add a helper
+  `nextStructureColor(entries)` (module-level or method) implementing the first-unused rule.
+- `groupItemCount(id)` / `statusItemCount(id)` helpers returning the number of current items in
+  that group/status (used in the management rows).
+- All structure API errors are shown inline for add/edit (form error text) or via error toast for
+  reorder/delete. `applyBoardPayload` already refreshes groups/statuses/items; it must not reset
+  `structureModalOpen` or edit/add form state.
+- Existing behavior preserved: `loadBoard`, `loadApp`, reset, board switch and people changes still
+  reset/close modals appropriately; `structureModalOpen` must be false after `resetTransientUi`
+  (used by loadBoard/reset/loadApp). After a structure mutation, current view, search, filters
+  (minus removed ids), sort, collapsed rows and sidebar state are preserved.
+
+### Markup / CSS hooks (lead writes markup; design styles)
+
+- Entry points: sidebar button `.sidebar-structure-btn` (between the settings card and Quick tip)
+  and board menu item `Phases & columns` in `.board-menu` → `openStructureModal()`.
+- Modal: `.modal-backdrop[data-testid="structure-modal-backdrop"]`, `.modal-card.structure-modal`
+  (`data-testid="structure-modal"`, `role="dialog"`, `aria-modal="true"`), header `.modal-header`
+  with eyebrow "Board" and title `Phases & columns`, `.modal-body.structure-body`, footer with a
+  `Done` button (`.btn.btn-secondary`).
+- Two sections in `.structure-grid`: `.structure-section` for phases and columns; each has
+  `.structure-section-head`/heading (`Phases` / `Columns`), count `.count-pill`, existing entries
+  as `.structure-row` (with `.structure-main`: `.structure-swatch` colored square, `.structure-name`,
+  `.structure-count`, `.structure-actions` with `.structure-action` icon buttons for up/down/edit/
+  delete; disabled at boundaries/last; danger trash `.structure-action-danger`), optional inline
+  edit form `.structure-edit-form` (`.structure-edit-name` input, color picker, Cancel/Save
+  `.btn-sm`, `.structure-error`), and add form `.structure-add-form` with input
+  (`data-testid="new-phase-name"` / `"new-column-name"`), color picker, Add button
+  (`data-testid="add-phase-btn"` / `"add-column-btn"`), `.structure-error`.
+- Color picker hooks: `.color-picker` (role group) + `.color-choice` buttons
+  (`:style="'background:' + color"`, `.is-selected`), 10 palette choices.
+- Test ids: `data-testid="structure-modal"`, `"new-phase-name"`, `"add-phase-btn"`,
+  `"new-column-name"`, `"add-column-btn"`, `"structure-edit-name"`, `"structure-edit-save"`,
+  `"structure-row"` + `data-kind="group|status"` + `data-id="<id>"`, `"structure-move-up"`,
+  `"structure-move-down"`, `"structure-edit-btn"`, `"structure-delete-btn"`.
+- Design: modal ~max-width 760px on desktop, two-column `.structure-grid` (phases left, columns
+  right) collapsing to one column below ~760px; rows compact and scrollable inside the modal;
+  color swatches 24px; disabled states dimmed; inline error text in coral; match existing modal
+  design. Mobile: modal body scrolls, footer stays visible. Sidebar button styled as a compact
+  card/row similar to `settings-tip-card`, clear affordance.
+- The existing sidebar structure and Kanban settings accordion remain; the new button sits below
+  the settings card. Board menu gains one item after "Board settings".
+
+### Tests expected for v1.3
+
+- API (`tests/api.test.js`): create group/status with defaults + explicit colors; duplicate name
+  (case-insensitive) and validation (name blank/too long/non-string, bad color, unknown/other-board
+  ids, non-numeric path ids); PATCH name/color and `{}` no-op; reorder permutations incl. invalid
+  arrays/unknown/duplicates; delete empty and with items (items moved to first remaining, item
+  count/order/assignees preserved, item updatedAt bumped, board updatedAt bumped); delete last
+  group/status → 400; unknown ids → 404; structure changes do not alter kanbanColumn/divideBy;
+  delete status used by items also updates dashboard-relevant counts implicitly; reset restores
+  template; group/status names duplicate check per kind (same name allowed for a phase and a
+  column).
+- Client (`src/client/__tests__/app.test.mjs`): open/close structure modal; add phase/column
+  (local validation, request shape, payload applied, color defaults, toast, error); inline edit
+  (validation, PATCH shape, error keeps edit open, toast); reorder (order payload, out-of-bounds
+  no-op, error); delete confirmation flow (message/counts/destination, type/ids, apply payload,
+  filters cleaned, modal stays open, error toast); `runConfirmedAction` delete-structure dispatch;
+  `nextStructureColor` / count helpers; fresh-state fields; existing tests updated for the new
+  confirmDialog fields. Modal stays open across mutations; `resetTransientUi` closes it.
+- E2E (`tests/e2e.mjs`): open from board menu and from sidebar; add a phase and a column; rename a
+  phase and recolor/reorder; delete an empty phase and a column that has items (confirm message,
+  items appear in the destination lane, lane/column counts update); last-entry delete disabled;
+  close modal; reset restores the template. Keep all existing 25 checks green.
+
+### Screenshots / docs
+
+- Add `screenshots/21-structure-modal.png` (desktop, phases + columns), `22-structure-edit.png`,
+  `23-structure-delete-confirm.png` and `24-structure-mobile.png`; `scripts/screenshot.mjs` has a
+  `structure` mode (idle, inline edit, delete-with-items confirm, mobile bottom sheet).
+- README: features, "Cómo crear/editar fases y columnas", counts (tests/e2e), structure, QA table;
+  limitations removed/adjusted (groups/statuses are now customizable; only priorities fixed).
+- Contract test counts: v1.3 backend 32 API tests, client 39, e2e 26 (total 71 unit tests). The 8
+  endpoints are also listed in the v1.3 API table; the main endpoint table above predates them.
+- **Order error strings:** `groupIds must list every phase exactly once.` and
+  `statusIds must list every column exactly once.` (the second is the symmetric form).

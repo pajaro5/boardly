@@ -14,6 +14,7 @@
   <!-- Inline icon sprite: all icons are local SVGs, no icon font or CDN. -->
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true" focusable="false">
     <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></symbol>
@@ -127,6 +128,10 @@
               <button class="popover-action" type="button" role="menuitem" @click="openEditBoard()">
                 <svg class="icon icon-sm"><use href="#i-edit"></use></svg>
                 <span>Board settings</span>
+              </button>
+              <button class="popover-action" type="button" role="menuitem" @click="openStructureModal()" data-testid="board-menu-structure">
+                <svg class="icon icon-sm"><use href="#i-layers"></use></svg>
+                <span>Phases &amp; columns</span>
               </button>
             </div>
           </div>
@@ -736,6 +741,15 @@
               </div>
             </section>
 
+            <button class="sidebar-structure-btn" type="button" @click="openStructureModal()" data-testid="open-structure-btn">
+              <span class="sidebar-structure-icon"><svg class="icon icon-sm"><use href="#i-layers"></use></svg></span>
+              <span class="sidebar-structure-copy">
+                <strong>Phases &amp; columns</strong>
+                <small>Add, rename, reorder or remove</small>
+              </span>
+              <svg class="icon icon-sm sidebar-structure-arrow"><use href="#i-chevron-right"></use></svg>
+            </button>
+
             <section class="settings-tip-card">
               <div class="settings-tip-icon"><svg class="icon"><use href="#i-sparkles"></use></svg></div>
               <div>
@@ -1008,6 +1022,181 @@
               <span x-show="!inviteModal.saving">Invite teammate</span>
               <span x-show="inviteModal.saving">Inviting…</span>
             </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Phases & columns modal -->
+    <div class="modal-backdrop" data-testid="structure-modal-backdrop" x-show="structureModalOpen" x-transition.opacity @click.self="closeStructureModal()">
+      <div class="modal-card structure-modal" data-testid="structure-modal" role="dialog" aria-modal="true" aria-labelledby="structure-modal-title">
+        <header class="modal-header">
+          <div>
+            <span class="modal-eyebrow">Board</span>
+            <h2 class="modal-title" id="structure-modal-title">Phases &amp; columns</h2>
+          </div>
+          <button class="icon-btn modal-close" type="button" @click="closeStructureModal()" aria-label="Close phases and columns dialog" title="Close">
+            <svg class="icon"><use href="#i-x"></use></svg>
+          </button>
+        </header>
+        <div class="modal-body structure-body">
+          <p class="structure-intro">Phases are the swimlanes of your board; columns are the statuses cards move through. Changes save immediately and apply to every view.</p>
+          <div class="structure-grid">
+            <!-- Phases = groups -->
+            <section class="structure-section" aria-labelledby="phases-heading">
+              <header class="structure-section-head">
+                <div>
+                  <h3 class="structure-section-title" id="phases-heading">Phases <span class="count-pill" x-text="groups.length"></span></h3>
+                  <p class="structure-section-subtitle">Swimlanes that group work over time</p>
+                </div>
+              </header>
+              <div class="structure-list">
+                <template x-for="(group, index) in groups" :key="group.id">
+                  <div class="structure-row" data-testid="structure-row" data-kind="group" :data-id="group.id" :class="{ 'is-editing': structureEdit.kind === 'group' && structureEdit.id === group.id }">
+                    <template x-if="!(structureEdit.kind === 'group' && structureEdit.id === group.id)">
+                      <div class="structure-main">
+                        <span class="structure-swatch" :style="'background:' + group.color" aria-hidden="true"></span>
+                        <span class="structure-name" x-text="group.name"></span>
+                        <span class="structure-count" x-text="groupItemCount(group.id) + (groupItemCount(group.id) === 1 ? ' item' : ' items')"></span>
+                        <span class="structure-actions">
+                          <button class="structure-action" type="button" data-testid="structure-move-up" @click="moveStructure('group', index, -1)" :disabled="index === 0 || structureBusy" :aria-label="'Move ' + group.name + ' up'" title="Move phase up">
+                            <svg class="icon icon-sm"><use href="#i-chevron-up"></use></svg>
+                          </button>
+                          <button class="structure-action" type="button" data-testid="structure-move-down" @click="moveStructure('group', index, 1)" :disabled="index === groups.length - 1 || structureBusy" :aria-label="'Move ' + group.name + ' down'" title="Move phase down">
+                            <svg class="icon icon-sm"><use href="#i-chevron-down"></use></svg>
+                          </button>
+                          <button class="structure-action" type="button" data-testid="structure-edit-btn" @click="startEditStructure('group', group)" :disabled="structureBusy" :aria-label="'Edit phase ' + group.name" title="Edit phase">
+                            <svg class="icon icon-sm"><use href="#i-edit"></use></svg>
+                          </button>
+                          <button class="structure-action structure-action-danger" type="button" data-testid="structure-delete-btn" @click="requestDeleteStructure('group', group)" :disabled="groups.length <= 1 || structureBusy" :aria-label="'Delete phase ' + group.name" :title="groups.length <= 1 ? 'A board needs at least one phase' : 'Delete phase'">
+                            <svg class="icon icon-sm"><use href="#i-trash"></use></svg>
+                          </button>
+                        </span>
+                      </div>
+                    </template>
+                    <template x-if="structureEdit.kind === 'group' && structureEdit.id === group.id">
+                      <form class="structure-edit-form" @submit.prevent="saveStructureEdit()" novalidate>
+                        <div class="structure-edit-row">
+                          <span class="structure-swatch" :style="'background:' + structureEdit.color" aria-hidden="true"></span>
+                          <input class="form-input structure-edit-name" type="text" x-model="structureEdit.name" maxlength="60" placeholder="Phase name" aria-label="Phase name" autocomplete="off" data-testid="structure-edit-name">
+                        </div>
+                        <div class="color-picker" role="group" aria-label="Phase color">
+                          <template x-for="color in structureColors" :key="color">
+                            <button class="color-choice" :class="{ 'is-selected': structureEdit.color === color }" type="button" :style="'background:' + color" @click="structureEdit.color = color" :aria-label="'Use color ' + color" :aria-pressed="structureEdit.color === color"></button>
+                          </template>
+                        </div>
+                        <div class="structure-edit-actions">
+                          <button class="btn btn-secondary btn-sm" type="button" @click="cancelEditStructure()" :disabled="structureEdit.saving">Cancel</button>
+                          <button class="btn btn-primary btn-sm" type="submit" data-testid="structure-edit-save" :disabled="structureEdit.saving">
+                            <span x-show="!structureEdit.saving">Save</span>
+                            <span x-show="structureEdit.saving">Saving…</span>
+                          </button>
+                        </div>
+                        <div class="structure-error" x-show="structureEdit.error" role="alert" x-text="structureEdit.error"></div>
+                      </form>
+                    </template>
+                  </div>
+                </template>
+              </div>
+              <form class="structure-add-form" @submit.prevent="addPhase()" novalidate>
+                <label class="structure-add-label" for="new-phase-name">New phase</label>
+                <div class="structure-add-row">
+                  <input class="form-input structure-add-input" id="new-phase-name" type="text" x-model="newPhase.name" placeholder="e.g. Phase 3" maxlength="60" autocomplete="off" data-testid="new-phase-name">
+                  <button class="btn btn-secondary btn-sm" type="submit" data-testid="add-phase-btn" :disabled="newPhase.saving || structureBusy">
+                    <span x-show="!newPhase.saving">Add phase</span>
+                    <span x-show="newPhase.saving">Adding…</span>
+                  </button>
+                </div>
+                <div class="color-picker" role="group" aria-label="New phase color">
+                  <template x-for="color in structureColors" :key="color">
+                    <button class="color-choice" :class="{ 'is-selected': newPhase.color === color }" type="button" :style="'background:' + color" @click="newPhase.color = color" :aria-label="'Use color ' + color" :aria-pressed="newPhase.color === color"></button>
+                  </template>
+                </div>
+                <div class="structure-error" x-show="newPhase.error" role="alert" x-text="newPhase.error"></div>
+              </form>
+            </section>
+
+            <!-- Columns = statuses -->
+            <section class="structure-section" aria-labelledby="columns-heading">
+              <header class="structure-section-head">
+                <div>
+                  <h3 class="structure-section-title" id="columns-heading">Columns <span class="count-pill" x-text="statuses.length"></span></h3>
+                  <p class="structure-section-subtitle">Statuses that cards move through</p>
+                </div>
+              </header>
+              <div class="structure-list">
+                <template x-for="(status, index) in statuses" :key="status.id">
+                  <div class="structure-row" data-testid="structure-row" data-kind="status" :data-id="status.id" :class="{ 'is-editing': structureEdit.kind === 'status' && structureEdit.id === status.id }">
+                    <template x-if="!(structureEdit.kind === 'status' && structureEdit.id === status.id)">
+                      <div class="structure-main">
+                        <span class="structure-swatch" :style="'background:' + status.color" aria-hidden="true"></span>
+                        <span class="structure-name" x-text="status.name"></span>
+                        <span class="structure-count" x-text="statusItemCount(status.id) + (statusItemCount(status.id) === 1 ? ' item' : ' items')"></span>
+                        <span class="structure-actions">
+                          <button class="structure-action" type="button" data-testid="structure-move-up" @click="moveStructure('status', index, -1)" :disabled="index === 0 || structureBusy" :aria-label="'Move ' + status.name + ' up'" title="Move column up">
+                            <svg class="icon icon-sm"><use href="#i-chevron-up"></use></svg>
+                          </button>
+                          <button class="structure-action" type="button" data-testid="structure-move-down" @click="moveStructure('status', index, 1)" :disabled="index === statuses.length - 1 || structureBusy" :aria-label="'Move ' + status.name + ' down'" title="Move column down">
+                            <svg class="icon icon-sm"><use href="#i-chevron-down"></use></svg>
+                          </button>
+                          <button class="structure-action" type="button" data-testid="structure-edit-btn" @click="startEditStructure('status', status)" :disabled="structureBusy" :aria-label="'Edit column ' + status.name" title="Edit column">
+                            <svg class="icon icon-sm"><use href="#i-edit"></use></svg>
+                          </button>
+                          <button class="structure-action structure-action-danger" type="button" data-testid="structure-delete-btn" @click="requestDeleteStructure('status', status)" :disabled="statuses.length <= 1 || structureBusy" :aria-label="'Delete column ' + status.name" :title="statuses.length <= 1 ? 'A board needs at least one column' : 'Delete column'">
+                            <svg class="icon icon-sm"><use href="#i-trash"></use></svg>
+                          </button>
+                        </span>
+                      </div>
+                    </template>
+                    <template x-if="structureEdit.kind === 'status' && structureEdit.id === status.id">
+                      <form class="structure-edit-form" @submit.prevent="saveStructureEdit()" novalidate>
+                        <div class="structure-edit-row">
+                          <span class="structure-swatch" :style="'background:' + structureEdit.color" aria-hidden="true"></span>
+                          <input class="form-input structure-edit-name" type="text" x-model="structureEdit.name" maxlength="60" placeholder="Column name" aria-label="Column name" autocomplete="off" data-testid="structure-edit-name">
+                        </div>
+                        <div class="color-picker" role="group" aria-label="Column color">
+                          <template x-for="color in structureColors" :key="color">
+                            <button class="color-choice" :class="{ 'is-selected': structureEdit.color === color }" type="button" :style="'background:' + color" @click="structureEdit.color = color" :aria-label="'Use color ' + color" :aria-pressed="structureEdit.color === color"></button>
+                          </template>
+                        </div>
+                        <div class="structure-edit-actions">
+                          <button class="btn btn-secondary btn-sm" type="button" @click="cancelEditStructure()" :disabled="structureEdit.saving">Cancel</button>
+                          <button class="btn btn-primary btn-sm" type="submit" data-testid="structure-edit-save" :disabled="structureEdit.saving">
+                            <span x-show="!structureEdit.saving">Save</span>
+                            <span x-show="structureEdit.saving">Saving…</span>
+                          </button>
+                        </div>
+                        <div class="structure-error" x-show="structureEdit.error" role="alert" x-text="structureEdit.error"></div>
+                      </form>
+                    </template>
+                  </div>
+                </template>
+              </div>
+              <form class="structure-add-form" @submit.prevent="addColumn()" novalidate>
+                <label class="structure-add-label" for="new-column-name">New column</label>
+                <div class="structure-add-row">
+                  <input class="form-input structure-add-input" id="new-column-name" type="text" x-model="newColumn.name" placeholder="e.g. Blocked" maxlength="60" autocomplete="off" data-testid="new-column-name">
+                  <button class="btn btn-secondary btn-sm" type="submit" data-testid="add-column-btn" :disabled="newColumn.saving || structureBusy">
+                    <span x-show="!newColumn.saving">Add column</span>
+                    <span x-show="newColumn.saving">Adding…</span>
+                  </button>
+                </div>
+                <div class="color-picker" role="group" aria-label="New column color">
+                  <template x-for="color in structureColors" :key="color">
+                    <button class="color-choice" :class="{ 'is-selected': newColumn.color === color }" type="button" :style="'background:' + color" @click="newColumn.color = color" :aria-label="'Use color ' + color" :aria-pressed="newColumn.color === color"></button>
+                  </template>
+                </div>
+                <div class="structure-error" x-show="newColumn.error" role="alert" x-text="newColumn.error"></div>
+              </form>
+            </section>
+          </div>
+        </div>
+        <footer class="modal-footer">
+          <div class="modal-footer-left">
+            <span class="structure-footnote">Deleting a phase or column moves its items to the first remaining one.</span>
+          </div>
+          <div class="modal-footer-right">
+            <button class="btn btn-secondary" type="button" @click="closeStructureModal()" data-testid="structure-done-btn">Done</button>
           </div>
         </footer>
       </div>

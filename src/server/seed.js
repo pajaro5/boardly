@@ -34,22 +34,47 @@ export const PEOPLE_COLOR_PALETTE = [
   '#ffcb00',
 ];
 
-/** Defaults applied to every board created through POST /api/boards. */
+/**
+ * Shared 10-colour palette for board structure entries (phases and columns), in
+ * preference order (v1.3). A new entry without an explicit colour takes the first
+ * colour not already used by an entry of the same kind on that board; once every
+ * colour is taken it falls back to `palette[count % palette.length]`.
+ */
+export const STRUCTURE_COLORS = [
+  '#579bfc',
+  '#00c875',
+  '#fdab3d',
+  '#a25ddc',
+  '#e2445c',
+  '#c4c4c4',
+  '#0086c0',
+  '#ffcb00',
+  '#9cd326',
+  '#ff7575',
+];
+
+/** Maximum trimmed length of a phase/column name (v1.3). */
+export const MAX_STRUCTURE_NAME_LENGTH = 60;
+
+/**
+ * Defaults applied to every board created through POST /api/boards. Colours come
+ * from the same palette as the structure manager so both stay in sync.
+ */
 export const NEW_BOARD_DEFAULTS = {
   icon: DEFAULT_BOARD_ICON,
   kanbanColumn: 'status',
   divideEnabled: true,
   divideBy: 'group',
   groups: [
-    { name: 'Phase 1', color: '#579bfc' },
-    { name: 'Phase 2', color: '#a25ddc' },
+    { name: 'Phase 1', color: STRUCTURE_COLORS[0] }, // #579bfc
+    { name: 'Phase 2', color: STRUCTURE_COLORS[3] }, // #a25ddc
   ],
   statuses: [
-    { name: 'Not started', color: '#c4c4c4' },
-    { name: 'In progress', color: '#fdab3d' },
-    { name: 'In review', color: '#a25ddc' },
-    { name: 'Done', color: '#00c875' },
-    { name: 'Stuck', color: '#e2445c' },
+    { name: 'Not started', color: STRUCTURE_COLORS[5] }, // #c4c4c4
+    { name: 'In progress', color: STRUCTURE_COLORS[2] }, // #fdab3d
+    { name: 'In review', color: STRUCTURE_COLORS[3] }, // #a25ddc
+    { name: 'Done', color: STRUCTURE_COLORS[1] }, // #00c875
+    { name: 'Stuck', color: STRUCTURE_COLORS[4] }, // #e2445c
   ],
 };
 

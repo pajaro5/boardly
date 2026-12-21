@@ -58,6 +58,11 @@ const DIVIDE_OPTIONS = [
   { value: 'priority', label: 'Priority', color: '#fdab3d' },
 ];
 
+/** Structure-management palette (v1.3) — same order as the API's STRUCTURE_COLORS. */
+const STRUCTURE_COLORS = ['#579bfc', '#00c875', '#fdab3d', '#a25ddc', '#e2445c', '#c4c4c4', '#0086c0', '#ffcb00', '#9cd326', '#ff7575'];
+/** Max length of a phase/column name (mirrors the API rule). */
+const MAX_STRUCTURE_NAME_LENGTH = 60;
+
 /* -------------------------------------------------------------------------- */
 /* Pure helpers                                                               */
 /* -------------------------------------------------------------------------- */
@@ -117,6 +122,21 @@ function sortByPosition(list) {
 /** Canonical item order: position asc, id asc. */
 function compareItemsByPosition(a, b) {
   return positionOf(a) - positionOf(b) || numericId(a) - numericId(b);
+}
+
+/**
+ * Default color for a new phase/column (v1.3): the first palette color not
+ * already used by an entry of the same kind. When all ten are taken, fall
+ * back to `palette[count % palette.length]` — mirroring the API's rule.
+ * Colors are compared case-insensitively.
+ */
+function nextStructureColorValue(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const used = new Set(list.map((entry) => String((entry && entry.color) || '').toLowerCase()));
+  for (const color of STRUCTURE_COLORS) {
+    if (!used.has(color)) return color;
+  }
+  return STRUCTURE_COLORS[list.length % STRUCTURE_COLORS.length];
 }
 
 /** `YYYY-MM-DD` key for an item's valid due date, or `null` when it has none/invalid. */
@@ -404,11 +424,21 @@ function blankInviteModal() {
   };
 }
 
+function blankStructureEdit() {
+  return { kind: '', id: null, name: '', color: '#579bfc', error: '', saving: false };
+}
+
+function blankStructureEntry() {
+  return { name: '', color: '#579bfc', error: '', saving: false };
+}
+
 function blankConfirmDialog() {
   return {
     open: false,
     type: '',
     personId: null,
+    structureKind: null,
+    structureId: null,
     title: '',
     message: '',
     confirmLabel: 'Confirm',
@@ -460,11 +490,18 @@ export function createAppData() {
     itemModal: blankItemModal(),
     boardModal: blankBoardModal(),
     inviteModal: blankInviteModal(),
+    // v1.3 — phases (groups) & columns (statuses) management.
+    structureModalOpen: false,
+    structureBusy: false,
+    structureEdit: blankStructureEdit(),
+    newPhase: blankStructureEntry(),
+    newColumn: blankStructureEntry(),
     confirmDialog: blankConfirmDialog(),
     toast: { show: false, message: '', tone: 'success' },
     // Constants exposed to the markup.
     boardIcons: BOARD_ICONS,
     sortOptions: SORT_OPTIONS,
+    structureColors: STRUCTURE_COLORS,
 
     /* ----------------------------- Get · UI ----------------------------- */
     get hasActiveFilters() {
@@ -895,6 +932,11 @@ export function createAppData() {
       this.itemModal = blankItemModal();
       this.boardModal = blankBoardModal();
       this.inviteModal = blankInviteModal();
+      this.structureModalOpen = false;
+      this.structureBusy = false;
+      this.structureEdit = blankStructureEdit();
+      this.newPhase = blankStructureEntry();
+      this.newColumn = blankStructureEntry();
       this.confirmDialog = blankConfirmDialog();
     },
 
@@ -1064,7 +1106,11 @@ export function createAppData() {
       this.openMenu = '';
     },
 
-    /** Escape: close popover → confirm → item modal → board modal → invite → mobile sidebar. */
+    /**
+     * Escape: close popover → confirm → item modal → board modal → structure
+     * modal → invite → mobile sidebar. (A modal that is saving ignores the
+     * close, so Escape is a no-op for it.)
+     */
     onEscape() {
       if (this.openMenu) {
         this.openMenu = '';
@@ -1080,6 +1126,10 @@ export function createAppData() {
       }
       if (this.boardModal && this.boardModal.open) {
         this.closeBoardModal();
+        return;
+      }
+      if (this.structureModalOpen) {
+        this.closeStructureModal();
         return;
       }
       if (this.inviteModal && this.inviteModal.open) {
@@ -1698,6 +1748,302 @@ export function createAppData() {
       this.showToast('Teammate removed');
     },
 
+    /* ----------------------- Structure management (v1.3) ----------------- */
+
+    /** First unused palette color for a list of entries of one kind (v1.3). */
+    nextStructureColor(entries) {
+      return nextStructureColorValue(entries);
+    },
+
+    /** Number of current items in a phase (group). */
+    groupItemCount(id) {
+      return (this.items || []).filter((item) => sameId(item.groupId, id)).length;
+    },
+
+    /** Number of current items in a column (status). */
+    statusItemCount(id) {
+      return (this.items || []).filter((item) => sameId(item.statusId, id)).length;
+    },
+
+    /** Open the phases & columns dialog with fresh edit/add forms and default colors. */
+    openStructureModal() {
+      this.closeMenus();
+      // On overlay layouts (phones/tablets) the widget sidebar is a drawer: close
+      // it so it does not stay open over the board underneath the dialog. On
+      // desktop the sidebar keeps whatever state the user chose.
+      if (!isDesktopViewport()) this.closeSidebar();
+      this.structureEdit = blankStructureEdit();
+      this.newPhase = { ...blankStructureEntry(), color: this.nextStructureColor(this.groups) };
+      this.newColumn = { ...blankStructureEntry(), color: this.nextStructureColor(this.statuses) };
+      this.structureBusy = false;
+      this.structureModalOpen = true;
+    },
+
+    /**
+     * Close the dialog. Ignored while any inline form is saving so an in-flight
+     * add/edit cannot lose its error slot; any other time the edit state and
+     * inline errors are cleared.
+     */
+    closeStructureModal() {
+      if (this.structureEdit.saving || this.newPhase.saving || this.newColumn.saving) return;
+      this.structureModalOpen = false;
+      this.structureEdit = blankStructureEdit();
+      this.newPhase.error = '';
+      this.newColumn.error = '';
+    },
+
+    /** Open the inline editor for one phase (`kind: 'group'`) or column (`kind: 'status'`). */
+    startEditStructure(kind, entry) {
+      if (kind !== 'group' && kind !== 'status') return;
+      if (this.structureEdit && this.structureEdit.saving) return;
+      const list = kind === 'group' ? this.groups || [] : this.statuses || [];
+      let source = entry;
+      if (source != null && typeof source !== 'object') source = list.find((item) => sameId(item.id, source)) || null;
+      if (!source) return;
+      // Only entries that exist on the current board can be edited; always seed
+      // from the current board copy so a stale row object cannot show old data.
+      const current = list.find((item) => sameId(item.id, source.id)) || null;
+      if (!current) return;
+      this.structureEdit = {
+        kind,
+        id: current.id,
+        name: current.name || '',
+        color: String(current.color || '#579bfc').toLowerCase(),
+        error: '',
+        saving: false,
+      };
+    },
+
+    cancelEditStructure() {
+      if (this.structureEdit && this.structureEdit.saving) return;
+      this.structureEdit = blankStructureEdit();
+    },
+
+    /** Save the inline edit: PATCH the entry, apply the returned board payload. */
+    async saveStructureEdit() {
+      const edit = this.structureEdit;
+      if (!edit || edit.saving) return;
+      const kind = edit.kind === 'group' || edit.kind === 'status' ? edit.kind : '';
+      if (!kind) return;
+      const entryId = toId(edit.id);
+      const boardId = this.onBoardId();
+      if (entryId == null || boardId == null) return;
+
+      const name = String(edit.name == null ? '' : edit.name).trim();
+      if (!name) {
+        edit.error = 'Name is required.';
+        return;
+      }
+      if (name.length > MAX_STRUCTURE_NAME_LENGTH) {
+        edit.error = 'Name must be 60 characters or fewer.';
+        return;
+      }
+      const color = String(edit.color == null ? '' : edit.color).toLowerCase();
+      const segment = kind === 'group' ? 'groups' : 'statuses';
+
+      edit.saving = true;
+      edit.error = '';
+      this.structureBusy = true;
+      try {
+        const res = await api.patch(`/api/boards/${boardId}/${segment}/${entryId}`, { name, color });
+        if (!res || !res.board) throw new Error('The server returned an unexpected response.');
+        this.applyBoardPayload(res);
+        if (this.structureEdit === edit) this.structureEdit = blankStructureEdit();
+        this.showToast(kind === 'group' ? 'Phase updated' : 'Column updated');
+      } catch (error) {
+        if (this.structureEdit === edit) {
+          edit.error = toErrorMessage(
+            error,
+            kind === 'group' ? 'Could not update that phase. Please try again.' : 'Could not update that column. Please try again.',
+          );
+        }
+      } finally {
+        edit.saving = false;
+        this.structureBusy = false;
+      }
+    },
+
+    /** Shared implementation for addPhase() / addColumn(). */
+    async addStructureEntry(kind) {
+      const isGroup = kind === 'group';
+      if (!isGroup && kind !== 'status') return;
+      const form = isGroup ? this.newPhase : this.newColumn;
+      if (!form || form.saving) return;
+      const boardId = this.onBoardId();
+      if (boardId == null) return;
+
+      const name = String(form.name == null ? '' : form.name).trim();
+      if (!name) {
+        form.error = 'Name is required.';
+        return;
+      }
+      if (name.length > MAX_STRUCTURE_NAME_LENGTH) {
+        form.error = 'Name must be 60 characters or fewer.';
+        return;
+      }
+      const color = String(form.color == null ? '' : form.color).toLowerCase();
+      const segment = isGroup ? 'groups' : 'statuses';
+
+      form.saving = true;
+      form.error = '';
+      this.structureBusy = true;
+      try {
+        const res = await api.post(`/api/boards/${boardId}/${segment}`, { name, color });
+        if (!res || !res.board) throw new Error('The server returned an unexpected response.');
+        this.applyBoardPayload(res);
+        if (isGroup) {
+          // Reset the add form and pick the next default color from the new palette usage.
+          this.newPhase = { name: '', color: this.nextStructureColor(this.groups), error: '', saving: false };
+          this.showToast('Phase added');
+        } else {
+          this.newColumn = { name: '', color: this.nextStructureColor(this.statuses), error: '', saving: false };
+          this.showToast('Column added');
+        }
+      } catch (error) {
+        if (this[isGroup ? 'newPhase' : 'newColumn'] === form) {
+          form.error = toErrorMessage(
+            error,
+            isGroup ? 'Could not add that phase. Please try again.' : 'Could not add that column. Please try again.',
+          );
+        }
+      } finally {
+        form.saving = false;
+        this.structureBusy = false;
+      }
+    },
+
+    async addPhase() {
+      return this.addStructureEntry('group');
+    },
+
+    async addColumn() {
+      return this.addStructureEntry('status');
+    },
+
+    /**
+     * Move a phase/column one slot up/down by reordering the ordered list and
+     * POSTing the complete id permutation. Out-of-bounds moves and calls while
+     * another structure request is in flight are no-ops.
+     */
+    async moveStructure(kind, index, delta) {
+      if (kind !== 'group' && kind !== 'status') return;
+      if (this.structureBusy) return;
+      const isGroup = kind === 'group';
+      const list = isGroup ? this.groups || [] : this.statuses || [];
+      const from = Number(index);
+      const step = Number(delta);
+      const to = from + step;
+      if (!Number.isInteger(from) || !Number.isInteger(step) || step === 0) return;
+      if (from < 0 || from >= list.length || to < 0 || to >= list.length) return;
+      const boardId = this.onBoardId();
+      if (boardId == null) return;
+
+      const reordered = list.slice();
+      const moved = reordered.splice(from, 1)[0];
+      if (!moved) return;
+      reordered.splice(to, 0, moved);
+      const ids = reordered.map((entry) => Number(entry.id));
+      const segment = isGroup ? 'groups' : 'statuses';
+      const body = isGroup ? { groupIds: ids } : { statusIds: ids };
+
+      this.structureBusy = true;
+      try {
+        const res = await api.post(`/api/boards/${boardId}/${segment}/order`, body);
+        if (!res || !res.board) throw new Error('The server returned an unexpected response.');
+        this.applyBoardPayload(res);
+        this.showToast('Order updated');
+      } catch (error) {
+        this.showToast(
+          toErrorMessage(error, isGroup ? 'Could not reorder the phases. Please try again.' : 'Could not reorder the columns. Please try again.'),
+          'error',
+        );
+      } finally {
+        this.structureBusy = false;
+      }
+    },
+
+    /**
+     * Ask for confirmation before deleting a phase/column. The message explains
+     * how many items will move and where; the last remaining entry is protected.
+     */
+    requestDeleteStructure(kind, entry) {
+      if (kind !== 'group' && kind !== 'status') return;
+      const isGroup = kind === 'group';
+      const list = isGroup ? this.groups || [] : this.statuses || [];
+      let source = entry;
+      if (source != null && typeof source !== 'object') source = list.find((item) => sameId(item.id, source)) || null;
+      if (!source) return;
+      const id = toId(source.id);
+      if (id == null) return;
+      const current = list.find((item) => sameId(item.id, id)) || null;
+      if (!current) return; // stale entry: nothing to delete
+      if (list.length <= 1) return; // a board needs at least one phase/column
+      const name = String(current.name || '').trim();
+      const destination = list.find((item) => !sameId(item.id, id)) || null;
+      const itemCount = isGroup ? this.groupItemCount(id) : this.statusItemCount(id);
+
+      let message = `"${name}" will be deleted.`;
+      if (itemCount > 0 && destination) {
+        message += ` ${itemCount} ${itemCount === 1 ? 'item' : 'items'} will move to "${String(destination.name || '')}".`;
+      }
+      message += ' This action cannot be undone.';
+
+      this.closeMenus();
+      this.confirmDialog = {
+        open: true,
+        type: 'delete-structure',
+        structureKind: isGroup ? 'group' : 'status',
+        structureId: id,
+        title: isGroup ? 'Delete phase?' : 'Delete column?',
+        confirmLabel: isGroup ? 'Delete phase' : 'Delete column',
+        message,
+        tone: 'danger',
+      };
+    },
+
+    /**
+     * Delete a phase/column after confirmation: apply the returned payload
+     * (the API moves its items to the first remaining entry), clean the
+     * matching active filter, refresh the add-form default color, cancel an
+     * inline edit of the deleted entry, and keep the structure modal open.
+     */
+    async performDeleteStructure(kind, entryId) {
+      if (kind !== 'group' && kind !== 'status') return;
+      const isGroup = kind === 'group';
+      const targetId = toId(entryId);
+      const boardId = this.onBoardId();
+      if (targetId == null || boardId == null) return;
+      const segment = isGroup ? 'groups' : 'statuses';
+
+      this.structureBusy = true;
+      try {
+        const res = await api.delete(`/api/boards/${boardId}/${segment}/${targetId}`);
+        if (!res || !res.board) throw new Error('The server returned an unexpected response.');
+        this.applyBoardPayload(res);
+
+        // Drop the deleted entry from the matching active filter (other filters stay).
+        if (isGroup) {
+          this.filterGroupIds = (this.filterGroupIds || []).filter((entry) => !sameId(entry, targetId));
+          this.newPhase.color = this.nextStructureColor(this.groups);
+        } else {
+          this.filterStatusIds = (this.filterStatusIds || []).filter((entry) => !sameId(entry, targetId));
+          this.newColumn.color = this.nextStructureColor(this.statuses);
+        }
+        // A pending inline edit of the deleted entry is no longer valid.
+        if (this.structureEdit && this.structureEdit.kind === kind && sameId(this.structureEdit.id, targetId)) {
+          this.structureEdit = blankStructureEdit();
+        }
+        this.showToast(isGroup ? 'Phase deleted' : 'Column deleted');
+      } catch (error) {
+        this.showToast(
+          toErrorMessage(error, isGroup ? 'Could not delete that phase. Please try again.' : 'Could not delete that column. Please try again.'),
+          'error',
+        );
+      } finally {
+        this.structureBusy = false;
+      }
+    },
+
     /* -------------------------------- Items ------------------------------ */
 
     /**
@@ -1951,7 +2297,10 @@ export function createAppData() {
     async runConfirmedAction() {
       if (confirmBusy) return;
       const type = this.confirmDialog ? this.confirmDialog.type : '';
+      // Capture every target before closeConfirm() clears the pending action.
       const personId = this.confirmDialog ? this.confirmDialog.personId : null;
+      const structureKind = this.confirmDialog ? this.confirmDialog.structureKind : null;
+      const structureId = this.confirmDialog ? this.confirmDialog.structureId : null;
       if (!type) {
         this.closeConfirm();
         return;
@@ -1962,6 +2311,7 @@ export function createAppData() {
         if (type === 'delete-item') await this.performDeleteItem();
         else if (type === 'delete-board') await this.performDeleteBoard();
         else if (type === 'delete-person') await this.performDeletePerson(personId);
+        else if (type === 'delete-structure') await this.performDeleteStructure(structureKind, structureId);
         else if (type === 'reset-data') await this.performReset();
       } finally {
         confirmBusy = false;

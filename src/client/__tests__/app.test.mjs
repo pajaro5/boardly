@@ -2294,7 +2294,7 @@ test('drag & drop: target computation for every lane/row combination, append sem
 /* Escape, menus, sidebar                                                    */
 /* -------------------------------------------------------------------------- */
 
-test('onEscape closes popover → confirm → item modal → board modal → invite → mobile sidebar', async (t) => {
+test('onEscape closes popover → confirm → item modal → board modal → structure modal → invite → mobile sidebar', async (t) => {
   const { routes } = boardServer({ 1: board1Payload() });
   const { app, store } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' }, windowWidth: 390 });
   await app.loadApp();
@@ -2304,6 +2304,7 @@ test('onEscape closes popover → confirm → item modal → board modal → inv
   app.confirmDialog = { open: true, type: 'delete-item', title: 't', message: 'm', confirmLabel: 'Delete item', tone: 'danger' };
   app.itemModal.open = true;
   app.boardModal.open = true;
+  app.structureModalOpen = true;
   app.inviteModal.open = true;
 
   app.onEscape();
@@ -2318,6 +2319,9 @@ test('onEscape closes popover → confirm → item modal → board modal → inv
   assert.equal(app.boardModal.open, true);
   app.onEscape();
   assert.equal(app.boardModal.open, false);
+  assert.equal(app.structureModalOpen, true, 'structure modal is closed after the board modal');
+  app.onEscape();
+  assert.equal(app.structureModalOpen, false);
   assert.equal(app.inviteModal.open, true);
   app.onEscape();
   assert.equal(app.inviteModal.open, false);
@@ -2366,6 +2370,27 @@ test('Escape on desktop never closes the sidebar; saving modals resist Escape', 
   app.onEscape();
   assert.equal(app.inviteModal.open, false);
   assert.equal(app.sidebarOpen, true, 'desktop sidebar stays open');
+
+  // The structure modal sits between the board modal and the invite modal and
+  // resists Escape while any of its inline forms is saving.
+  app.structureModalOpen = true;
+  app.newPhase.saving = true;
+  app.onEscape();
+  assert.equal(app.structureModalOpen, true, 'saving add-phase form keeps the structure modal open');
+  app.newPhase.saving = false;
+  app.newColumn.saving = true;
+  app.onEscape();
+  assert.equal(app.structureModalOpen, true, 'saving add-column form keeps the structure modal open');
+  app.newColumn.saving = false;
+  app.structureEdit = { kind: 'group', id: 1, name: 'Feb Week 1', color: '#579bfc', error: '', saving: true };
+  app.onEscape();
+  assert.equal(app.structureModalOpen, true, 'saving inline edit keeps the structure modal open');
+  app.structureEdit.saving = false;
+  app.onEscape();
+  assert.equal(app.structureModalOpen, false, 'Escape closes the structure modal once no form is saving');
+  assert.equal(app.structureEdit.kind, '', 'closing resets the inline edit');
+  assert.equal(app.inviteModal.open, false);
+  assert.equal(app.sidebarOpen, true);
 });
 
 test('sidebar persistence, menu helpers, setView, closeMenus(event) and toggleRow', async (t) => {
@@ -2722,6 +2747,887 @@ test('reset flow: POST /api/reset, land on board 1, clear view/filters/sort, kee
 });
 
 /* -------------------------------------------------------------------------- */
+/* v1.3 — Structure management: phases (groups) & columns (statuses)          */
+/* -------------------------------------------------------------------------- */
+
+const STRUCTURE_COLORS = ['#579bfc', '#00c875', '#fdab3d', '#a25ddc', '#e2445c', '#c4c4c4', '#0086c0', '#ffcb00', '#9cd326', '#ff7575'];
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** First unused palette color (test-side mirror of the API default rule). */
+function nextStructureColorForTest(entries) {
+  const used = new Set(entries.map((entry) => String(entry.color || '').toLowerCase()));
+  for (const color of STRUCTURE_COLORS) {
+    if (!used.has(color)) return color;
+  }
+  return STRUCTURE_COLORS[entries.length % STRUCTURE_COLORS.length];
+}
+
+/**
+ * Fake structure API: GET board(s) + the eight v1.3 endpoints, each returning a
+ * full board payload. `state.fail[op] = { status, error }` forces an error;
+ * `state.gate[op] = Promise` holds a request in flight (for busy/double-submit
+ * assertions). Ops: add-group, edit-group, order-groups, delete-group and the
+ * matching `*-status`/`*-statuses` names.
+ */
+function makeStructureServer(initial = board1Payload()) {
+  const state = { payload: initial, fail: {}, gate: {} };
+  const nextId = (list) => Math.max(0, ...list.map((entry) => Number(entry.id) || 0)) + 1;
+  const payload = () => structuredClone(state.payload);
+  const run = async (op, fn) => {
+    if (state.gate[op]) await state.gate[op];
+    if (state.fail[op]) return fail(state.fail[op].status || 400, state.fail[op].error);
+    return fn();
+  };
+  const routes = {
+    'GET /api/boards': () => ({
+      boards: [
+        {
+          id: 1,
+          name: state.payload.board.name,
+          icon: state.payload.board.icon,
+          itemCount: state.payload.items.length,
+          updatedAt: state.payload.board.updatedAt,
+        },
+      ],
+    }),
+    'GET /api/boards/1': () => payload(),
+    'POST /api/boards/1/groups': ({ body }) =>
+      run('add-group', () => {
+        const list = state.payload.groups;
+        list.push({
+          id: nextId(list),
+          name: body.name,
+          color: body.color || nextStructureColorForTest(list),
+          position: Math.max(-1, ...list.map((entry) => entry.position)) + 1,
+        });
+        return created(payload());
+      }),
+    'POST /api/boards/1/statuses': ({ body }) =>
+      run('add-status', () => {
+        const list = state.payload.statuses;
+        list.push({
+          id: nextId(list),
+          name: body.name,
+          color: body.color || nextStructureColorForTest(list),
+          position: Math.max(-1, ...list.map((entry) => entry.position)) + 1,
+        });
+        return created(payload());
+      }),
+    'POST /api/boards/1/groups/order': ({ body }) =>
+      run('order-groups', () => {
+        const byId = new Map(state.payload.groups.map((entry) => [entry.id, entry]));
+        state.payload.groups = body.groupIds.map((id, index) => ({ ...byId.get(id), position: index }));
+        return payload();
+      }),
+    'POST /api/boards/1/statuses/order': ({ body }) =>
+      run('order-statuses', () => {
+        const byId = new Map(state.payload.statuses.map((entry) => [entry.id, entry]));
+        state.payload.statuses = body.statusIds.map((id, index) => ({ ...byId.get(id), position: index }));
+        return payload();
+      }),
+  };
+  // PATCH/DELETE per id over a generous id range so newly created entries work too.
+  for (let id = 1; id <= 30; id += 1) {
+    routes[`PATCH /api/boards/1/groups/${id}`] = ({ body }) =>
+      run('edit-group', () => {
+        const entry = state.payload.groups.find((item) => item.id === id);
+        if (!entry) return fail(404, 'Phase not found.');
+        if (typeof body.name === 'string') entry.name = body.name;
+        if (typeof body.color === 'string') entry.color = body.color.toLowerCase();
+        return payload();
+      });
+    routes[`PATCH /api/boards/1/statuses/${id}`] = ({ body }) =>
+      run('edit-status', () => {
+        const entry = state.payload.statuses.find((item) => item.id === id);
+        if (!entry) return fail(404, 'Column not found.');
+        if (typeof body.name === 'string') entry.name = body.name;
+        if (typeof body.color === 'string') entry.color = body.color.toLowerCase();
+        return payload();
+      });
+    routes[`DELETE /api/boards/1/groups/${id}`] = () =>
+      run('delete-group', () => {
+        const list = state.payload.groups;
+        if (!list.some((item) => item.id === id)) return fail(404, 'Phase not found.');
+        if (list.length <= 1) return fail(400, 'A board needs at least one phase.');
+        const destination = list.find((item) => item.id !== id);
+        state.payload.items = state.payload.items.map((item) => (item.groupId === id ? { ...item, groupId: destination.id } : item));
+        state.payload.groups = list.filter((item) => item.id !== id);
+        return payload();
+      });
+    routes[`DELETE /api/boards/1/statuses/${id}`] = () =>
+      run('delete-status', () => {
+        const list = state.payload.statuses;
+        if (!list.some((item) => item.id === id)) return fail(404, 'Column not found.');
+        if (list.length <= 1) return fail(400, 'A board needs at least one column.');
+        const destination = list.find((item) => item.id !== id);
+        state.payload.items = state.payload.items.map((item) => (item.statusId === id ? { ...item, statusId: destination.id } : item));
+        state.payload.statuses = list.filter((item) => item.id !== id);
+        return payload();
+      });
+  }
+  return { state, routes };
+}
+
+/** Boot the app against the fake structure API and load board 1. */
+async function bootStructure(t, initial = board1Payload(), windowWidth = 1280) {
+  const { state, routes } = makeStructureServer(initial);
+  const booted = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' }, windowWidth });
+  booted.state = state;
+  booted.routes = routes;
+  await booted.app.loadApp();
+  return booted;
+}
+
+test('openStructureModal closes the mobile sidebar drawer on overlay layouts and keeps the desktop sidebar', async (t) => {
+  // Phone/tablet: the sidebar is an overlay drawer; opening the modal from it must close the drawer.
+  const phone = await bootStructure(t, board1Payload(), 390);
+  phone.app.sidebarOpen = true;
+  phone.app.openStructureModal();
+  assert.equal(phone.app.structureModalOpen, true);
+  assert.equal(phone.app.sidebarOpen, false, 'mobile drawer closes when the structure modal opens');
+  assert.equal(phone.store.storage.getItem('boardly.sidebarOpen'), '0', 'the closed drawer preference is persisted');
+  phone.cleanup();
+
+  // Desktop: the sidebar keeps whatever state the user chose (open or closed).
+  const desktop = await bootStructure(t, board1Payload(), 1280);
+  desktop.app.sidebarOpen = true;
+  desktop.app.openStructureModal();
+  assert.equal(desktop.app.sidebarOpen, true, 'desktop sidebar stays open');
+  assert.equal(desktop.store.storage.getItem('boardly.sidebarOpen'), null, 'opening on desktop does not write a sidebar preference');
+  desktop.app.closeStructureModal();
+  desktop.app.sidebarOpen = false;
+  desktop.app.openStructureModal();
+  assert.equal(desktop.app.sidebarOpen, false, 'a closed desktop sidebar stays closed');
+});
+
+test('structure helpers: nextStructureColor rule, item counts, open/close, inline edit state', async (t) => {
+  const { app } = await bootStructure(t);
+
+  // nextStructureColor: first unused palette color for that kind; palette[count % len] when all ten are used.
+  assert.equal(app.nextStructureColor([]), '#579bfc');
+  assert.equal(app.nextStructureColor(undefined), '#579bfc');
+  assert.equal(app.nextStructureColor([{ color: '#579bfc' }]), '#00c875');
+  assert.equal(app.nextStructureColor([{ color: '#579BFC' }, { color: '#00c875' }, { color: '#fdab3d' }]), '#a25ddc', 'colors compare case-insensitively');
+  assert.equal(app.nextStructureColor([{ color: '#fdab3d' }, { color: '#579bfc' }]), '#00c875', 'palette order decides, not entry order');
+  assert.equal(app.nextStructureColor([{ color: '#123456' }, { color: null }]), '#579bfc', 'non-palette/missing colors do not consume palette slots');
+  const all = STRUCTURE_COLORS.map((color, index) => ({ id: index + 1, color }));
+  assert.equal(app.nextStructureColor(all), STRUCTURE_COLORS[10 % 10], 'all ten used → palette[count % length]');
+  assert.equal(app.nextStructureColor([...all, { id: 11, color: '#579bfc' }]), STRUCTURE_COLORS[11 % 10]);
+  assert.equal(app.nextStructureColor(all.slice(0, 3).concat([{ color: STRUCTURE_COLORS[3].toUpperCase() }])), '#e2445c');
+
+  // groupItemCount / statusItemCount count current items (ignoring search/filters).
+  assert.equal(app.groupItemCount(1), 5);
+  assert.equal(app.groupItemCount(2), 3);
+  assert.equal(app.groupItemCount(999), 0);
+  assert.equal(app.groupItemCount(null), 0);
+  assert.equal(app.statusItemCount(1), 2);
+  assert.equal(app.statusItemCount(2), 3);
+  assert.equal(app.statusItemCount(4), 1);
+  assert.equal(app.statusItemCount(5), 0);
+  assert.equal(app.statusItemCount(999), 0);
+  app.toggleStatusFilter(2);
+  app.search = 'alpha';
+  assert.equal(app.groupItemCount(1), 5, 'counts ignore the active filters/search');
+  assert.equal(app.statusItemCount(4), 1);
+  app.clearFilters();
+
+  // openStructureModal: closes menus, resets edit/add forms, sets next-unused default colors.
+  app.openMenu = 'board';
+  app.structureEdit = { kind: 'group', id: 1, name: 'Dirty', color: '#ff0000', error: 'old', saving: true };
+  app.newPhase = { name: 'Draft phase', color: '#e2445c', error: 'boom', saving: true };
+  app.newColumn = { name: 'Draft column', color: '#9cd326', error: 'bang', saving: true };
+  app.structureModalOpen = false;
+  app.structureBusy = true;
+  app.openStructureModal();
+  assert.equal(app.openMenu, '');
+  assert.equal(app.structureModalOpen, true);
+  assert.equal(app.structureBusy, false);
+  assert.deepEqual(app.structureEdit, { kind: '', id: null, name: '', color: '#579bfc', error: '', saving: false });
+  // Groups already use #579bfc + #00c875 → next unused #fdab3d.
+  assert.deepEqual(app.newPhase, { name: '', color: '#fdab3d', error: '', saving: false });
+  // Statuses use #0086c0/#fdab3d/#a25ddc/#00c875/#e2445c → first unused palette color is #579bfc.
+  assert.deepEqual(app.newColumn, { name: '', color: '#579bfc', error: '', saving: false });
+
+  // startEditStructure seeds the editor from the current entry (id or object; color lowercased).
+  app.startEditStructure('group', app.groups[1]);
+  assert.deepEqual(app.structureEdit, { kind: 'group', id: 2, name: 'Feb Week 2', color: '#00c875', error: '', saving: false });
+  app.startEditStructure('status', 3);
+  assert.equal(app.structureEdit.kind, 'status');
+  assert.equal(app.structureEdit.id, 3);
+  assert.equal(app.structureEdit.name, 'Packing');
+  assert.equal(app.structureEdit.color, '#a25ddc');
+  // Stale/invalid entries and unknown kinds are ignored; the current edit stays.
+  app.startEditStructure('group', { id: 999, name: 'Ghost', color: '#000000' });
+  assert.equal(app.structureEdit.kind, 'status');
+  assert.equal(app.structureEdit.id, 3, 'stale entries cannot seed the editor');
+  app.startEditStructure('nonsense', app.groups[0]);
+  assert.equal(app.structureEdit.kind, 'status');
+  app.startEditStructure('status', null);
+  assert.equal(app.structureEdit.id, 3);
+
+  // cancelEditStructure clears the editor but is ignored while saving.
+  app.structureEdit.saving = true;
+  app.cancelEditStructure();
+  assert.equal(app.structureEdit.kind, 'status');
+  app.structureEdit.saving = false;
+  app.cancelEditStructure();
+  assert.deepEqual(app.structureEdit, { kind: '', id: null, name: '', color: '#579bfc', error: '', saving: false });
+
+  // closeStructureModal: ignored while any inline form is saving; otherwise closes and resets edit/errors.
+  app.startEditStructure('group', app.groups[0]);
+  app.structureEdit.error = 'server said no';
+  app.newPhase.error = 'bad phase';
+  app.newColumn.error = 'bad column';
+  app.newPhase.name = 'Half typed';
+  app.newPhase.saving = true;
+  app.closeStructureModal();
+  assert.equal(app.structureModalOpen, true, 'saving add-phase form blocks close');
+  app.newPhase.saving = false;
+  app.newColumn.saving = true;
+  app.closeStructureModal();
+  assert.equal(app.structureModalOpen, true, 'saving add-column form blocks close');
+  app.newColumn.saving = false;
+  app.structureEdit.saving = true;
+  app.closeStructureModal();
+  assert.equal(app.structureModalOpen, true, 'saving inline edit blocks close');
+  app.structureEdit.saving = false;
+  app.closeStructureModal();
+  assert.equal(app.structureModalOpen, false);
+  assert.deepEqual(app.structureEdit, { kind: '', id: null, name: '', color: '#579bfc', error: '', saving: false });
+  assert.equal(app.newPhase.error, '');
+  assert.equal(app.newColumn.error, '');
+
+  // Reopening always starts from clean add forms with fresh default colors.
+  app.openStructureModal();
+  assert.equal(app.newPhase.name, '');
+  assert.equal(app.newColumn.name, '');
+  assert.equal(app.newPhase.color, '#fdab3d');
+  assert.equal(app.newColumn.color, '#579bfc');
+});
+
+test('saveStructureEdit: validation, PATCH shape, payload applied, error keeps edit open, double-submit guard', async (t) => {
+  const { app, state, server } = await bootStructure(t);
+  app.view = 'by-status';
+  app.search = 'alpha';
+  app.filterStatusIds = [1];
+  app.filterPriorityValues = ['High'];
+  app.filterGroupIds = [1];
+  app.sortBy = 'title-asc';
+  app.collapsedRows = ['group-2'];
+  app.sidebarOpen = false;
+  app.openStructureModal();
+  const patchCalls = () => server.calls.filter((call) => call.method === 'PATCH' && call.url.startsWith('/api/boards/1/'));
+
+  // Local validation: trimmed-required and ≤ 60 chars — no request, inline error, edit stays open.
+  app.startEditStructure('group', app.groups[0]);
+  app.structureEdit.name = '   ';
+  await app.saveStructureEdit();
+  assert.equal(app.structureEdit.error, 'Name is required.');
+  assert.equal(patchCalls().length, 0);
+  assert.equal(app.structureEdit.kind, 'group');
+  assert.equal(app.structureEdit.saving, false);
+  assert.equal(app.structureModalOpen, true);
+
+  app.structureEdit.name = 'p'.repeat(61);
+  await app.saveStructureEdit();
+  assert.equal(app.structureEdit.error, 'Name must be 60 characters or fewer.');
+  assert.equal(patchCalls().length, 0);
+  assert.equal(patchCalls().length, 0, 'validation failures never hit the API');
+
+  // Success: PATCH {name, color} on the group endpoint, payload applied, edit closed, toast, modal stays open.
+  app.structureEdit.name = '  Phase One  ';
+  app.structureEdit.color = '#00C875';
+  const gate = deferred();
+  state.gate['edit-group'] = gate.promise;
+  const pending = app.saveStructureEdit();
+  assert.equal(app.structureEdit.saving, true, 'saving flag while the request is in flight');
+  assert.equal(app.structureBusy, true, 'structureBusy while the request is in flight');
+  gate.resolve();
+  await pending;
+  state.gate['edit-group'] = undefined;
+  assert.equal(patchCalls().length, 1);
+  assert.equal(patchCalls()[0].url, '/api/boards/1/groups/1');
+  assert.deepEqual(patchCalls()[0].body, { name: 'Phase One', color: '#00c875' });
+  assert.equal(app.groups[0].name, 'Phase One');
+  assert.equal(app.groups[0].color, '#00c875');
+  assert.equal(app.structureModalOpen, true, 'modal stays open across mutations');
+  assert.deepEqual(app.structureEdit, { kind: '', id: null, name: '', color: '#579bfc', error: '', saving: false });
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.toast.message, 'Phase updated');
+  assert.equal(app.toast.tone, 'success');
+  // Everything else the user was looking at is preserved.
+  assert.equal(app.view, 'by-status');
+  assert.equal(app.search, 'alpha');
+  assert.deepEqual(app.filterStatusIds, [1]);
+  assert.deepEqual(app.filterPriorityValues, ['High']);
+  assert.deepEqual(app.filterGroupIds, [1]);
+  assert.equal(app.sortBy, 'title-asc');
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(app.laneRows[0].label, 'Phase One', 'swimlane label follows the renamed phase');
+  assert.equal(app.tableGroups[0].label, 'Gathering ingredients', 'by-status table groups stay keyed by columns, not phases');
+
+  // Status edit: statuses endpoint + "Column updated" toast; rename + recolor applied.
+  app.startEditStructure('status', app.statuses[1]);
+  app.structureEdit.name = 'Baking & Pastry';
+  app.structureEdit.color = '#ff7575';
+  await app.saveStructureEdit();
+  const statusPatch = patchCalls().at(-1);
+  assert.equal(statusPatch.url, '/api/boards/1/statuses/2');
+  assert.deepEqual(statusPatch.body, { name: 'Baking & Pastry', color: '#ff7575' });
+  assert.equal(app.statuses[1].name, 'Baking & Pastry');
+  assert.equal(app.statuses[1].color, '#ff7575');
+  assert.equal(app.laneColumns[1].label, 'Baking & Pastry', 'lane columns use the renamed column');
+  assert.equal(app.laneColumns[1].color, '#ff7575');
+  assert.equal(app.toast.message, 'Column updated');
+  assert.equal(app.structureEdit.kind, '');
+
+  // API error: server message shown inline, edit stays open and intact, nothing applied.
+  state.fail['edit-group'] = { status: 400, error: 'A phase with that name already exists.' };
+  app.startEditStructure('group', app.groups[1]);
+  app.structureEdit.name = 'Phase One';
+  await app.saveStructureEdit();
+  assert.equal(app.structureEdit.error, 'A phase with that name already exists.');
+  assert.equal(app.structureEdit.kind, 'group');
+  assert.equal(app.structureEdit.id, 2);
+  assert.equal(app.structureEdit.name, 'Phase One', 'typed value is kept for correction');
+  assert.equal(app.structureEdit.saving, false);
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.groups[1].name, 'Feb Week 2', 'board state unchanged on error');
+  assert.equal(app.structureModalOpen, true);
+  // Fixing the name and retrying succeeds.
+  delete state.fail['edit-group'];
+  app.structureEdit.name = 'Phase Two';
+  await app.saveStructureEdit();
+  assert.equal(app.groups[1].name, 'Phase Two');
+  assert.equal(app.toast.message, 'Phase updated');
+  assert.equal(app.structureEdit.kind, '');
+
+  // Double submit is guarded by structureEdit.saving.
+  app.startEditStructure('status', app.statuses[0]);
+  app.structureEdit.name = 'Sourcing';
+  const callsBefore = patchCalls().length;
+  const gate2 = deferred();
+  state.gate['edit-status'] = gate2.promise;
+  const first = app.saveStructureEdit();
+  const second = app.saveStructureEdit();
+  gate2.resolve();
+  await Promise.all([first, second]);
+  state.gate['edit-status'] = undefined;
+  assert.equal(patchCalls().length - callsBefore, 1, 'only one PATCH for a double submit');
+  assert.equal(app.statuses[0].name, 'Sourcing');
+  assert.equal(app.toast.message, 'Column updated');
+});
+
+test('addPhase / addColumn: validation, POST shape, defaults, form reset + color refresh, error, double-submit guard', async (t) => {
+  const { app, state, server } = await bootStructure(t);
+  app.openStructureModal();
+  const postCalls = () => server.calls.filter((call) => call.method === 'POST' && (call.url === '/api/boards/1/groups' || call.url === '/api/boards/1/statuses'));
+
+  // Local validation: no request, inline error, form kept, structureBusy untouched.
+  app.newPhase.name = '   ';
+  await app.addPhase();
+  assert.equal(app.newPhase.error, 'Name is required.');
+  assert.equal(postCalls().length, 0);
+  assert.equal(app.newPhase.saving, false);
+  assert.equal(app.structureBusy, false);
+  app.newPhase.name = 'p'.repeat(61);
+  await app.addPhase();
+  assert.equal(app.newPhase.error, 'Name must be 60 characters or fewer.');
+  assert.equal(postCalls().length, 0);
+  assert.equal(app.structureModalOpen, true);
+
+  // Add phase: POST { name, color } with the default next-unused color; payload applied; form reset + next color.
+  app.newPhase.name = '  Phase 3  ';
+  assert.equal(app.newPhase.color, '#fdab3d');
+  const gate = deferred();
+  state.gate['add-group'] = gate.promise;
+  const pending = app.addPhase();
+  assert.equal(app.newPhase.saving, true);
+  assert.equal(app.structureBusy, true);
+  gate.resolve();
+  await pending;
+  state.gate['add-group'] = undefined;
+  assert.equal(postCalls().length, 1);
+  assert.equal(postCalls()[0].url, '/api/boards/1/groups');
+  assert.deepEqual(postCalls()[0].body, { name: 'Phase 3', color: '#fdab3d' });
+  assert.deepEqual(app.groups.map((group) => group.name), ['Feb Week 1', 'Feb Week 2', 'Phase 3']);
+  const added = app.groups[2];
+  assert.equal(added.color, '#fdab3d');
+  assert.equal(added.position, 2);
+  // Reset: name/error cleared; color = first unused for the groups' new palette usage
+  // (used: #579bfc, #00c875, #fdab3d → next unused #a25ddc).
+  assert.deepEqual(app.newPhase, { name: '', color: '#a25ddc', error: '', saving: false });
+  assert.equal(app.toast.message, 'Phase added');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.structureModalOpen, true);
+  assert.deepEqual(app.laneRows.map((row) => row.label), ['Feb Week 1', 'Feb Week 2', 'Phase 3'], 'new swimlane appears');
+  assert.equal(app.groupItemCount(added.id), 0);
+  assert.equal(app.groups.length, 3);
+
+  // Add column: a picked color is sent as picked; reset color uses the columns' palette usage.
+  app.newColumn.name = 'Blocked';
+  app.newColumn.color = '#ff7575';
+  await app.addColumn();
+  const columnPost = postCalls().at(-1);
+  assert.equal(columnPost.url, '/api/boards/1/statuses');
+  assert.deepEqual(columnPost.body, { name: 'Blocked', color: '#ff7575' });
+  assert.equal(app.statuses.length, 6);
+  assert.equal(app.statuses[5].name, 'Blocked');
+  assert.equal(app.statuses[5].color, '#ff7575');
+  // Statuses now use #0086c0/#fdab3d/#a25ddc/#00c875/#e2445c/#ff7575; #579bfc is still free.
+  assert.deepEqual(app.newColumn, { name: '', color: '#579bfc', error: '', saving: false });
+  assert.equal(app.toast.message, 'Column added');
+  assert.equal(app.laneColumns.length, 6);
+  assert.equal(app.laneColumns[5].label, 'Blocked');
+  assert.equal(app.laneRows[0].lanes.length, 6, 'every swimlane shows the new column');
+  assert.equal(app.structureModalOpen, true);
+
+  // API error: server message inline, typed name + picked color kept, nothing applied, modal stays open.
+  state.fail['add-group'] = { status: 400, error: 'A phase with that name already exists.' };
+  app.newPhase.name = 'Phase 3';
+  app.newPhase.color = '#9cd326';
+  await app.addPhase();
+  assert.equal(app.newPhase.error, 'A phase with that name already exists.');
+  assert.equal(app.newPhase.name, 'Phase 3', 'typed name kept for correction');
+  assert.equal(app.newPhase.color, '#9cd326', 'picked color kept for correction');
+  assert.equal(app.newPhase.saving, false);
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.groups.length, 3, 'nothing appended on error');
+  assert.equal(app.structureModalOpen, true);
+  // Retry after fixing succeeds and clears the old error.
+  delete state.fail['add-group'];
+  app.newPhase.name = 'Phase 4';
+  await app.addPhase();
+  assert.deepEqual(app.groups.map((group) => group.name), ['Feb Week 1', 'Feb Week 2', 'Phase 3', 'Phase 4']);
+  assert.equal(app.groups[3].color, '#9cd326');
+  assert.equal(app.newPhase.error, '');
+  assert.equal(app.newPhase.name, '');
+  assert.equal(
+    app.newPhase.color,
+    '#a25ddc',
+    'phase colors are now #579bfc/#00c875/#fdab3d/#9cd326 → first unused palette color is #a25ddc',
+  );
+
+  // Column error path.
+  state.fail['add-status'] = { status: 400, error: 'A column with that name already exists.' };
+  app.newColumn.name = 'Blocked';
+  await app.addColumn();
+  assert.equal(app.newColumn.error, 'A column with that name already exists.');
+  assert.equal(app.newColumn.name, 'Blocked');
+  assert.equal(app.newColumn.saving, false);
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.statuses.length, 6);
+  assert.equal(app.structureModalOpen, true);
+  delete state.fail['add-status'];
+
+  // Double submit is guarded by form.saving.
+  app.newColumn.name = 'Waiting';
+  const postCountBefore = postCalls().length;
+  const gate2 = deferred();
+  state.gate['add-status'] = gate2.promise;
+  const first = app.addColumn();
+  const second = app.addColumn();
+  gate2.resolve();
+  await Promise.all([first, second]);
+  state.gate['add-status'] = undefined;
+  assert.equal(postCalls().length - postCountBefore, 1, 'only one POST for a double submit');
+  assert.equal(app.statuses.at(-1).name, 'Waiting');
+  assert.equal(app.newColumn.name, '');
+  assert.equal(app.newColumn.error, '');
+});
+
+test('moveStructure: order payloads, out-of-bounds no-ops, busy guard, error keeps state', async (t) => {
+  const { app, state, server } = await bootStructure(t);
+  app.openStructureModal();
+  app.view = 'by-date';
+  app.search = 'a';
+  app.filterStatusIds = [2];
+  app.filterGroupIds = [1];
+  app.sortBy = 'title-desc';
+  app.collapsedRows = ['group-2'];
+  app.sidebarOpen = false;
+  const orderCalls = () => server.calls.filter((call) => call.method === 'POST' && call.url.endsWith('/order'));
+
+  // Out-of-bounds / degenerate moves are no-ops: no request, no toast, no busy flag.
+  const before = orderCalls().length;
+  for (const args of [
+    ['group', 0, -1],
+    ['group', 1, 1],
+    ['group', 99, 1],
+    ['group', -1, 1],
+    ['group', 0, 0],
+    ['bogus', 0, 1],
+    ['group', 0.5, 1],
+  ]) {
+    await app.moveStructure(...args);
+  }
+  assert.equal(orderCalls().length, before, 'out-of-bounds/degenerate moves send nothing');
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.toast.show, false);
+  assert.deepEqual(app.groups.map((group) => group.id), [1, 2]);
+
+  // Move group 0 down: [1, 2] → [2, 1].
+  const gate = deferred();
+  state.gate['order-groups'] = gate.promise;
+  const pending = app.moveStructure('group', 0, 1);
+  assert.equal(app.structureBusy, true);
+  // While one reorder is in flight, further moves are guarded (no second request).
+  await app.moveStructure('group', 1, -1);
+  gate.resolve();
+  await pending;
+  state.gate['order-groups'] = undefined;
+  assert.equal(app.structureBusy, false);
+  assert.equal(orderCalls().length, before + 1, 'busy guard blocks the nested move');
+  assert.equal(orderCalls().at(-1).url, '/api/boards/1/groups/order');
+  assert.deepEqual(orderCalls().at(-1).body, { groupIds: [2, 1] });
+  assert.deepEqual(app.groups.map((group) => group.id), [2, 1]);
+  assert.deepEqual(app.laneRows.map((row) => row.label), ['Feb Week 2', 'Feb Week 1'], 'swimlane order follows the group order');
+  assert.equal(app.toast.message, 'Order updated');
+  assert.equal(app.toast.tone, 'success');
+  // View/search/filters/sort/collapsed/sidebar preserved; modal stays open.
+  assert.equal(app.view, 'by-date');
+  assert.equal(app.search, 'a');
+  assert.deepEqual(app.filterStatusIds, [2]);
+  assert.deepEqual(app.filterGroupIds, [1]);
+  assert.equal(app.sortBy, 'title-desc');
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(app.structureModalOpen, true);
+  assert.equal(app.toast.show, true);
+
+  // Move group 1 up: [2, 1] → [1, 2]; same POST shape.
+  await app.moveStructure('group', 1, -1);
+  assert.deepEqual(orderCalls().at(-1).body, { groupIds: [1, 2] });
+  assert.deepEqual(app.groups.map((group) => group.id), [1, 2]);
+
+  // Columns: [1,2,3,4,5] → move index 2 down → [1,2,4,3,5]; positions re-indexed; lanes follow.
+  await app.moveStructure('status', 2, 1);
+  assert.equal(orderCalls().at(-1).url, '/api/boards/1/statuses/order');
+  assert.deepEqual(orderCalls().at(-1).body, { statusIds: [1, 2, 4, 3, 5] });
+  assert.deepEqual(app.statuses.map((status) => status.id), [1, 2, 4, 3, 5]);
+  assert.deepEqual(app.statuses.map((status) => status.position), [0, 1, 2, 3, 4]);
+  assert.deepEqual(app.laneColumns.map((column) => column.label), ['Gathering ingredients', 'Baking', 'Delivered', 'Packing', 'Stuck']);
+  assert.equal(app.toast.message, 'Order updated');
+  assert.equal(app.structureModalOpen, true);
+
+  // An unrelated inline edit survives a reorder (applyBoardPayload keeps edit state).
+  app.startEditStructure('group', app.groups[0]); // group id 1 at index 0
+  await app.moveStructure('group', 1, -1); // [1, 2] → [2, 1]: group 1 moves to index 1
+  assert.deepEqual(app.groups.map((group) => group.id), [2, 1]);
+  assert.equal(app.structureEdit.kind, 'group');
+  assert.equal(app.structureEdit.id, 1, 'edit stays on the same entry after its position changed');
+  assert.equal(app.structureEdit.name, 'Feb Week 1');
+  app.cancelEditStructure();
+
+  // API error: error toast with the server message; order untouched; busy cleared; modal stays open.
+  state.fail['order-groups'] = { status: 400, error: 'groupIds must list every phase exactly once.' };
+  const idsBefore = app.groups.map((group) => group.id);
+  await app.moveStructure('group', 0, 1);
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'groupIds must list every phase exactly once.');
+  assert.deepEqual(app.groups.map((group) => group.id), idsBefore, 'state unchanged on error');
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.structureModalOpen, true);
+  assert.equal(app.view, 'by-date');
+  assert.equal(app.search, 'a');
+  delete state.fail['order-groups'];
+});
+
+test('structure delete: confirmation copy (counts/destination/singular), dispatch, filters cleaned, edit cancel, modal stays open, errors', async (t) => {
+  const { app, state, server } = await bootStructure(t);
+  app.openStructureModal();
+  const deleteCalls = () => server.calls.filter((call) => call.method === 'DELETE');
+
+  // Group with 5 items + destination = first other group in order.
+  app.requestDeleteStructure('group', app.groups[0]);
+  assert.equal(app.confirmDialog.open, true);
+  assert.equal(app.confirmDialog.type, 'delete-structure');
+  assert.equal(app.confirmDialog.structureKind, 'group');
+  assert.equal(app.confirmDialog.structureId, 1);
+  assert.equal(app.confirmDialog.title, 'Delete phase?');
+  assert.equal(app.confirmDialog.confirmLabel, 'Delete phase');
+  assert.equal(app.confirmDialog.tone, 'danger');
+  assert.equal(app.confirmDialog.message, '"Feb Week 1" will be deleted. 5 items will move to "Feb Week 2". This action cannot be undone.');
+  assert.equal(app.structureModalOpen, true, 'structure modal stays open behind the confirm');
+  assert.equal(deleteCalls().length, 0, 'nothing is deleted before confirming');
+
+  // Cancel clears the pending action and a stray confirmed action fires nothing.
+  app.closeConfirm();
+  assert.equal(app.confirmDialog.open, false);
+  assert.equal(app.confirmDialog.type, '');
+  await app.runConfirmedAction();
+  assert.equal(deleteCalls().length, 0);
+  assert.equal(app.groups.length, 2);
+
+  // Singular wording + destination for a column with exactly one item: Delivered (status 4) → first other is status 1.
+  app.requestDeleteStructure('status', app.statuses[3]);
+  assert.equal(app.confirmDialog.type, 'delete-structure');
+  assert.equal(app.confirmDialog.structureKind, 'status');
+  assert.equal(app.confirmDialog.structureId, 4);
+  assert.equal(app.confirmDialog.title, 'Delete column?');
+  assert.equal(app.confirmDialog.confirmLabel, 'Delete column');
+  assert.equal(app.confirmDialog.message, '"Delivered" will be deleted. 1 item will move to "Gathering ingredients". This action cannot be undone.');
+
+  // Empty column: no "items will move" clause, destination not mentioned.
+  app.closeConfirm();
+  app.requestDeleteStructure('status', app.statuses[4]); // Stuck, 0 items
+  assert.equal(app.confirmDialog.type, 'delete-structure');
+  assert.equal(app.confirmDialog.message, '"Stuck" will be deleted. This action cannot be undone.');
+
+  // Changing the order changes the destination (first OTHER entry in the current order).
+  app.closeConfirm();
+  await app.moveStructure('status', 0, 1); // order: 2, 1, 3, 4, 5
+  app.requestDeleteStructure('status', app.statuses[0]); // id 2 → destination id 1
+  assert.equal(
+    app.confirmDialog.message,
+    '"Baking" will be deleted. 3 items will move to "Gathering ingredients". This action cannot be undone.',
+  );
+  app.closeConfirm();
+
+  // Unknown/stale entries and unknown kinds are ignored.
+  app.requestDeleteStructure('status', { id: 999, name: 'Ghost' });
+  assert.equal(app.confirmDialog.open, false);
+  app.requestDeleteStructure('group', { id: 999, name: 'Ghost' });
+  assert.equal(app.confirmDialog.open, false);
+  app.requestDeleteStructure('nonsense', app.groups[0]);
+  assert.equal(app.confirmDialog.open, false);
+
+  // --- Confirm flow: delete a column with items ---
+  app.view = 'main';
+  app.search = 'a';
+  app.filterStatusIds = [2, 4];
+  app.filterGroupIds = [1];
+  app.sortBy = 'title-asc';
+  app.collapsedRows = ['group-2'];
+  app.sidebarOpen = false;
+  app.requestDeleteStructure('status', app.statuses[0]); // Baking (id 2, 3 items) → destination status 1
+  assert.equal(
+    app.confirmDialog.message,
+    '"Baking" will be deleted. 3 items will move to "Gathering ingredients". This action cannot be undone.',
+  );
+  const gate = deferred();
+  state.gate['delete-status'] = gate.promise;
+  const pending = app.runConfirmedAction();
+  assert.equal(app.confirmDialog.open, false, 'confirm closes immediately');
+  assert.equal(app.confirmDialog.type, '', 'pending action is cleared');
+  assert.equal(app.structureBusy, true, 'structureBusy while deleting');
+  gate.resolve();
+  await pending;
+  state.gate['delete-status'] = undefined;
+  assert.equal(deleteCalls().length, 1);
+  assert.equal(deleteCalls()[0].url, '/api/boards/1/statuses/2');
+  // Payload applied: column gone; its three items moved to status 1 (destination).
+  assert.deepEqual(app.statuses.map((status) => status.id), [1, 3, 4, 5]);
+  assert.equal(app.statusItemCount(1), 5, 'Baking items joined the destination column (2 + 3)');
+  assert.equal(app.items.filter((item) => item.statusId === 2).length, 0);
+  assert.equal(app.laneColumns.length, 4);
+  // Filters: deleted status removed from filterStatusIds; other filters untouched.
+  assert.deepEqual(app.filterStatusIds, [4]);
+  assert.deepEqual(app.filterGroupIds, [1]);
+  assert.equal(app.view, 'main');
+  assert.equal(app.search, 'a');
+  assert.equal(app.sortBy, 'title-asc');
+  assert.deepEqual(app.collapsedRows, ['group-2']);
+  assert.equal(app.sidebarOpen, false);
+  assert.equal(app.structureModalOpen, true, 'modal stays open after delete');
+  assert.equal(app.toast.message, 'Column deleted');
+  assert.equal(app.toast.tone, 'success');
+  assert.equal(app.structureBusy, false);
+  // Add-form color refreshed for columns: remaining use #0086c0/#a25ddc/#00c875/#e2445c → first unused #579bfc.
+  assert.equal(app.newColumn.color, '#579bfc');
+
+  // --- Confirm flow: delete a phase that is the target of the inline edit; items move to the remaining phase ---
+  app.clearFilters();
+  app.openStructureModal();
+  assert.equal(app.newPhase.color, '#fdab3d');
+  app.filterGroupIds = [1, 2];
+  app.filterStatusIds = [1, 4];
+  app.startEditStructure('group', app.groups[1]); // editing Feb Week 2
+  app.requestDeleteStructure('group', app.groups[1]);
+  await app.runConfirmedAction();
+  assert.equal(app.groups.length, 1);
+  assert.equal(app.groups[0].id, 1);
+  assert.equal(app.groupItemCount(1), 8, 'all items now live in the remaining phase');
+  assert.equal(app.items.filter((item) => item.groupId === 2).length, 0);
+  assert.equal(app.structureEdit.kind, '', 'inline edit of the deleted phase is cancelled');
+  assert.equal(app.structureEdit.id, null);
+  assert.deepEqual(app.filterGroupIds, [1], 'deleted group removed from the active group filter');
+  assert.deepEqual(app.filterStatusIds, [1, 4], 'status filter untouched by a phase delete');
+  assert.equal(app.structureModalOpen, true);
+  assert.equal(app.toast.message, 'Phase deleted');
+  // Add-form color refreshed for phases: only #579bfc remains → first unused #00c875.
+  assert.equal(app.newPhase.color, '#00c875');
+
+  // Only one phase remains: requesting its deletion is ignored.
+  app.requestDeleteStructure('group', app.groups[0]);
+  assert.equal(app.confirmDialog.open, false, 'the last phase cannot be requested for deletion');
+
+  // --- Delete an empty column while editing a different column: the unrelated edit survives ---
+  app.startEditStructure('status', app.statuses.find((status) => status.id === 3));
+  app.requestDeleteStructure('status', app.statuses.find((status) => status.id === 5)); // Stuck, empty
+  await app.runConfirmedAction();
+  assert.equal(app.statuses.some((status) => status.id === 5), false);
+  assert.equal(app.structureEdit.kind, 'status');
+  assert.equal(app.structureEdit.id, 3, 'edit of another column survives the delete');
+  assert.equal(app.structureEdit.name, 'Packing');
+  assert.equal(app.structureModalOpen, true);
+  assert.equal(app.newColumn.color, '#579bfc', 'add-column color refreshed (used: #0086c0/#a25ddc/#00c875)');
+
+  // --- API error on delete: error toast, nothing applied, edit kept, modal stays open, busy cleared ---
+  state.fail['delete-status'] = { status: 500, error: 'Column not found.' };
+  const statusIdsBefore = app.statuses.map((status) => status.id);
+  await app.performDeleteStructure('status', 3);
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'Column not found.');
+  assert.deepEqual(app.statuses.map((status) => status.id), statusIdsBefore);
+  assert.equal(app.structureEdit.id, 3, 'inline edit kept on a failed delete');
+  assert.equal(app.structureModalOpen, true);
+  assert.equal(app.structureBusy, false);
+  delete state.fail['delete-status'];
+
+  // --- Server-side last-entry guard surfaces as an error toast; nothing changes ---
+  app.cancelEditStructure();
+  state.fail['delete-group'] = { status: 400, error: 'A board needs at least one phase.' };
+  app.confirmDialog = {
+    open: true,
+    type: 'delete-structure',
+    structureKind: 'group',
+    structureId: 1,
+    title: 'Delete phase?',
+    message: 'x',
+    confirmLabel: 'Delete phase',
+    tone: 'danger',
+  };
+  await app.runConfirmedAction();
+  assert.equal(app.toast.tone, 'error');
+  assert.equal(app.toast.message, 'A board needs at least one phase.');
+  assert.equal(app.groups.length, 1, 'the last group is still present after the rejected delete');
+  assert.equal(app.structureModalOpen, true);
+  delete state.fail['delete-group'];
+
+  // --- Double-click on confirm deletes only once (confirmBusy) ---
+  const deletesOfPackingBefore = deleteCalls().filter((call) => call.url === '/api/boards/1/statuses/3').length;
+  const gate2 = deferred();
+  state.gate['delete-status'] = gate2.promise;
+  app.requestDeleteStructure('status', app.statuses.find((status) => status.id === 3)); // Packing, 2 items
+  assert.equal(app.confirmDialog.open, true);
+  const first = app.runConfirmedAction();
+  const second = app.runConfirmedAction();
+  gate2.resolve();
+  await Promise.all([first, second]);
+  state.gate['delete-status'] = undefined;
+  assert.equal(
+    deleteCalls().filter((call) => call.url === '/api/boards/1/statuses/3').length - deletesOfPackingBefore,
+    1,
+    'double click deletes once',
+  );
+  assert.equal(app.statuses.some((status) => status.id === 3), false);
+  assert.equal(app.toast.message, 'Column deleted');
+});
+
+test('structure UI lifecycle: applyBoardPayload keeps modal/forms, resetTransientUi/loadBoard/reset close it', async (t) => {
+  const initial = board1Payload();
+  const b2 = board2Payload();
+  const { state, routes } = makeStructureServer(initial);
+  routes['GET /api/boards'] = () => ({
+    boards: [
+      { id: 1, name: state.payload.board.name, icon: state.payload.board.icon, itemCount: state.payload.items.length, updatedAt: state.payload.board.updatedAt },
+      { id: 2, name: b2.board.name, icon: b2.board.icon, itemCount: b2.items.length, updatedAt: b2.board.updatedAt },
+    ],
+  });
+  routes['GET /api/boards/2'] = () => structuredClone(b2);
+  routes['POST /api/reset'] = () => {
+    state.payload = board1Payload();
+    return { ok: true };
+  };
+  const { app } = boot(t, routes, { storage: { 'boardly.lastBoardId': '1' }, windowWidth: 1280 });
+  await app.loadApp();
+
+  // applyBoardPayload must not reset structureModalOpen or the edit/add form state.
+  app.openStructureModal();
+  app.newPhase.name = 'Draft phase';
+  app.newPhase.color = '#e2445c';
+  app.newColumn.name = 'Draft column';
+  app.startEditStructure('group', app.groups[0]);
+  app.structureEdit.name = 'Editing...';
+  app.applyBoardPayload(structuredClone(initial));
+  assert.equal(app.structureModalOpen, true, 'payload application keeps the modal open');
+  assert.equal(app.newPhase.name, 'Draft phase');
+  assert.equal(app.newPhase.color, '#e2445c');
+  assert.equal(app.newColumn.name, 'Draft column');
+  assert.equal(app.structureEdit.kind, 'group');
+  assert.equal(app.structureEdit.id, 1);
+  assert.equal(app.structureEdit.name, 'Editing...');
+
+  // resetTransientUi closes the modal and blanks all structure state + confirm fields.
+  app.structureBusy = true;
+  app.resetTransientUi();
+  assert.equal(app.structureModalOpen, false);
+  assert.equal(app.structureBusy, false);
+  assert.deepEqual(app.structureEdit, { kind: '', id: null, name: '', color: '#579bfc', error: '', saving: false });
+  assert.deepEqual(app.newPhase, { name: '', color: '#579bfc', error: '', saving: false });
+  assert.deepEqual(app.newColumn, { name: '', color: '#579bfc', error: '', saving: false });
+  assert.deepEqual(app.confirmDialog, {
+    open: false,
+    type: '',
+    personId: null,
+    structureKind: null,
+    structureId: null,
+    title: '',
+    message: '',
+    confirmLabel: 'Confirm',
+    tone: 'danger',
+  });
+
+  // Switching boards (loadBoard → resetTransientUi) closes the structure modal and resets forms.
+  app.openStructureModal();
+  app.startEditStructure('status', app.statuses[0]);
+  app.newPhase.name = 'Draft phase';
+  app.newPhase.error = 'oops';
+  app.newColumn.name = 'Draft column';
+  app.newColumn.error = 'oops';
+  assert.equal(await app.switchBoard(2), true);
+  assert.equal(app.board.id, 2);
+  assert.equal(app.structureModalOpen, false, 'switching boards closes the structure modal');
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.structureEdit.kind, '');
+  assert.equal(app.structureEdit.id, null);
+  assert.equal(app.newPhase.name, '');
+  assert.equal(app.newPhase.error, '');
+  assert.equal(app.newColumn.name, '');
+  assert.equal(app.newColumn.error, '');
+  assert.equal(await app.switchBoard(1), true);
+  assert.equal(app.board.id, 1);
+
+  // The reset flow closes the structure modal too (askReset → performReset → resetTransientUi → loadApp).
+  app.openStructureModal();
+  app.startEditStructure('group', app.groups[0]);
+  app.newPhase.name = 'Draft phase';
+  app.askReset();
+  assert.equal(app.confirmDialog.type, 'reset-data');
+  assert.equal(app.structureModalOpen, true, 'the structure modal stays behind the confirm');
+  await app.runConfirmedAction();
+  assert.equal(app.structureModalOpen, false, 'reset closes the structure modal');
+  assert.equal(app.structureBusy, false);
+  assert.equal(app.structureEdit.kind, '');
+  assert.equal(app.structureEdit.id, null);
+  assert.equal(app.newPhase.name, '');
+  assert.equal(app.newPhase.error, '');
+  assert.equal(app.newColumn.name, '');
+  assert.equal(app.newColumn.error, '');
+  assert.equal(app.toast.message, 'Demo data restored');
+});
+
+/* -------------------------------------------------------------------------- */
 /* Misc getters / constants                                                   */
 /* -------------------------------------------------------------------------- */
 
@@ -2812,7 +3718,25 @@ test('constants and getters exposed to markup: boardIcons, sortOptions, options 
   assert.equal(fresh.boardModal.mode, 'create');
   assert.equal(fresh.boardModal.icon, '📋');
   assert.equal(fresh.inviteModal.open, false);
-  assert.deepEqual(fresh.confirmDialog, { open: false, type: '', personId: null, title: '', message: '', confirmLabel: 'Confirm', tone: 'danger' });
+  assert.deepEqual(fresh.confirmDialog, {
+    open: false,
+    type: '',
+    personId: null,
+    structureKind: null,
+    structureId: null,
+    title: '',
+    message: '',
+    confirmLabel: 'Confirm',
+    tone: 'danger',
+  });
+  // v1.3 structure-management state defaults.
+  assert.equal(fresh.structureModalOpen, false);
+  assert.equal(fresh.structureBusy, false);
+  assert.deepEqual(fresh.structureEdit, { kind: '', id: null, name: '', color: '#579bfc', error: '', saving: false });
+  assert.deepEqual(fresh.newPhase, { name: '', color: '#579bfc', error: '', saving: false });
+  assert.deepEqual(fresh.newColumn, { name: '', color: '#579bfc', error: '', saving: false });
+  assert.deepEqual(fresh.structureColors, ['#579bfc', '#00c875', '#fdab3d', '#a25ddc', '#e2445c', '#c4c4c4', '#0086c0', '#ffcb00', '#9cd326', '#ff7575']);
+  assert.equal(new Set(fresh.structureColors).size, 10, 'palette colors are unique (usable as x-for keys)');
   assert.equal(fresh.inviteModal.editingId, null);
   assert.equal(fresh.inviteModal.editSaving, false);
   assert.equal(fresh.settingsCardOpen, true);

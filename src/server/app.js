@@ -2,17 +2,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { openDatabase, resetDemoData } from './db.js';
 import {
   CURRENT_USER_NAME,
   DEFAULT_BOARD_ICON,
   DEFAULT_PRIORITY,
+  MAX_STRUCTURE_NAME_LENGTH,
   NEW_BOARD_DEFAULTS,
   PRIORITIES,
   PRIORITY_VALUES,
+  STRUCTURE_COLORS,
 } from './seed.js';
 import { colorForPersonAt, initialsFor, normalizeRole } from './people.js';
+
+// v1.3 structure helpers are part of the shared contract: export them from here
+// as well as seed.js so tests/scripts can import them from either module.
+export { MAX_STRUCTURE_NAME_LENGTH, STRUCTURE_COLORS };
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DEFAULT_DB_PATH = path.join(PROJECT_ROOT, 'data', 'boardly.db');
@@ -151,6 +157,57 @@ function readPosition(value) {
     throw badRequest('Position must be a finite number greater than or equal to 0.');
   }
   return value;
+}
+
+// ---------------------------------------------------------------------------
+// Structure validation helpers (v1.3): phases (groups) and columns (statuses)
+// ---------------------------------------------------------------------------
+
+/**
+ * Per-kind metadata for the structure endpoints. Table and item-column names are
+ * internal constants only; they are never built from request data.
+ */
+const STRUCTURE = {
+  group: {
+    table: '"groups"',
+    itemColumn: 'group_id',
+    idsField: 'groupIds',
+    notFound: 'Phase not found.',
+    duplicate: 'A phase with that name already exists.',
+    orderError: 'groupIds must list every phase exactly once.',
+    lastError: 'A board needs at least one phase.',
+  },
+  status: {
+    table: 'statuses',
+    itemColumn: 'status_id',
+    idsField: 'statusIds',
+    notFound: 'Column not found.',
+    duplicate: 'A column with that name already exists.',
+    orderError: 'statusIds must list every column exactly once.',
+    lastError: 'A board needs at least one column.',
+  },
+};
+
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
+/** Phase/column name: required trimmed string, 1-60 chars. */
+function readStructureName(value) {
+  if (value === undefined) throw badRequest('Name is required.');
+  if (typeof value !== 'string') throw badRequest('Name must be a string.');
+  const name = value.trim();
+  if (name.length === 0) throw badRequest('Name is required.');
+  if (name.length > MAX_STRUCTURE_NAME_LENGTH) {
+    throw badRequest(`Name must be ${MAX_STRUCTURE_NAME_LENGTH} characters or fewer.`);
+  }
+  return name;
+}
+
+/** Phase/column colour: `#rrggbb` (any case), stored lowercase. */
+function readStructureColor(value) {
+  if (typeof value !== 'string' || !HEX_COLOR_PATTERN.test(value)) {
+    throw badRequest('Color must be a hex value like #579bfc.');
+  }
+  return value.toLowerCase();
 }
 
 const ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -415,6 +472,67 @@ function firstGroupId(db, boardId) {
 }
 
 // ---------------------------------------------------------------------------
+// Structure read helpers (v1.3): phases (groups) and columns (statuses)
+// ---------------------------------------------------------------------------
+
+/** Entries of one kind for a board, always in payload order (position, then id). */
+function listStructureRows(db, kind, boardId) {
+  const { table } = STRUCTURE[kind];
+  return db
+    .prepare(`SELECT id, name, color, position FROM ${table} WHERE board_id = ? ORDER BY position ASC, id ASC`)
+    .all(boardId);
+}
+
+/** Unknown, non-numeric or other-board ids are a 404 with the kind-specific message. */
+function requireStructureRow(db, kind, boardId, rawId) {
+  const { table, notFound } = STRUCTURE[kind];
+  const id = parseRouteId(rawId);
+  const row =
+    id === null
+      ? null
+      : db
+          .prepare(`SELECT id, board_id, name, color, position FROM ${table} WHERE id = ? AND board_id = ?`)
+          .get(id, boardId);
+  if (!row) throw new HttpError(404, notFound);
+  return row;
+}
+
+/** Case-insensitive duplicate check within one board + kind (own row excluded on PATCH). */
+function assertUniqueStructureName(rows, kind, name, excludeId = null) {
+  const needle = name.toLowerCase();
+  const clash = rows.some((row) => row.id !== excludeId && row.name.toLowerCase() === needle);
+  if (clash) throw badRequest(STRUCTURE[kind].duplicate);
+}
+
+/**
+ * Default colour for a new entry: first palette colour not already used by an
+ * entry of that kind, else `palette[count % palette.length]`.
+ */
+function nextStructureColor(rows) {
+  const used = new Set(rows.map((row) => String(row.color).toLowerCase()));
+  const unused = STRUCTURE_COLORS.find((color) => !used.has(color));
+  return unused ?? STRUCTURE_COLORS[rows.length % STRUCTURE_COLORS.length];
+}
+
+/**
+ * Order payloads must be an exact permutation of the board's existing ids for
+ * that kind: an array of numbers with every id exactly once. Length + membership
+ * + uniqueness reject missing, extra, unknown, other-board and duplicate ids.
+ */
+function readStructureOrder(body, rows, kind) {
+  const { idsField, orderError } = STRUCTURE[kind];
+  const ids = body[idsField];
+  if (!Array.isArray(ids) || ids.length !== rows.length) throw badRequest(orderError);
+  const existing = new Set(rows.map((row) => row.id));
+  const seen = new Set();
+  for (const id of ids) {
+    if (typeof id !== 'number' || !existing.has(id) || seen.has(id)) throw badRequest(orderError);
+    seen.add(id);
+  }
+  return ids;
+}
+
+// ---------------------------------------------------------------------------
 // Database write helpers
 // ---------------------------------------------------------------------------
 
@@ -462,6 +580,113 @@ function createBoardWithDefaults(db, name, icon) {
     return boardId;
   });
   return run();
+}
+
+// ---------------------------------------------------------------------------
+// Structure write helpers (v1.3): phases (groups) and columns (statuses)
+// ---------------------------------------------------------------------------
+
+function bumpBoardUpdatedAt(db, boardId, timestamp) {
+  db.prepare('UPDATE boards SET updated_at = ? WHERE id = ?').run(timestamp, boardId);
+}
+
+/** Append a phase/column: unique name, explicit or default colour, position = max + 1. */
+function createStructureEntry(db, board, kind, body) {
+  const { table } = STRUCTURE[kind];
+  const name = readStructureName(body.name);
+  const explicitColor = hasOwn(body, 'color') ? readStructureColor(body.color) : null;
+  const now = new Date().toISOString();
+
+  const run = db.transaction(() => {
+    const rows = listStructureRows(db, kind, board.id);
+    assertUniqueStructureName(rows, kind, name);
+    const color = explicitColor ?? nextStructureColor(rows);
+    const position =
+      rows.length === 0 ? 0 : rows.reduce((max, row) => Math.max(max, row.position), 0) + 1;
+
+    db.prepare(`INSERT INTO ${table} (board_id, name, color, position) VALUES (?, ?, ?, ?)`).run(
+      board.id,
+      name,
+      color,
+      position,
+    );
+    bumpBoardUpdatedAt(db, board.id, now);
+  });
+  run();
+}
+
+/**
+ * Rename and/or recolour a phase/column. `{}` (or only unknown fields) is a true
+ * no-op: nothing is written and the board's updated_at is left untouched.
+ */
+function patchStructureEntry(db, board, kind, entry, body) {
+  const { table } = STRUCTURE[kind];
+  const hasName = hasOwn(body, 'name');
+  const hasColor = hasOwn(body, 'color');
+  if (!hasName && !hasColor) return;
+
+  let name = entry.name;
+  let color = entry.color;
+  if (hasName) name = readStructureName(body.name);
+  if (hasColor) color = readStructureColor(body.color);
+  const now = new Date().toISOString();
+
+  const run = db.transaction(() => {
+    if (hasName) {
+      // Exclude the row itself so renaming to the same name with a different case is allowed.
+      assertUniqueStructureName(listStructureRows(db, kind, board.id), kind, name, entry.id);
+    }
+    db.prepare(`UPDATE ${table} SET name = ?, color = ? WHERE id = ? AND board_id = ?`).run(
+      name,
+      color,
+      entry.id,
+      board.id,
+    );
+    bumpBoardUpdatedAt(db, board.id, now);
+  });
+  run();
+}
+
+/**
+ * Delete a phase/column. Items never cascade: in the same transaction they are
+ * reassigned to the first remaining entry (position, id tiebreak) with only
+ * their updated_at bumped, then the entry is removed.
+ */
+function deleteStructureEntry(db, board, kind, entry) {
+  const { table, itemColumn, lastError } = STRUCTURE[kind];
+  const now = new Date().toISOString();
+
+  const run = db.transaction(() => {
+    const rows = listStructureRows(db, kind, board.id);
+    if (rows.length <= 1) throw badRequest(lastError);
+    // rows are ordered by position, id; the first row that is not the deleted entry wins.
+    const destination = rows.find((row) => row.id !== entry.id);
+
+    // Move items before deleting: items.group_id / status_id reference the entry
+    // without an ON DELETE action, and the items must survive with their position,
+    // assignees and every other field intact.
+    db.prepare(
+      `UPDATE items SET ${itemColumn} = ?, updated_at = ? WHERE board_id = ? AND ${itemColumn} = ?`,
+    ).run(destination.id, now, board.id, entry.id);
+    db.prepare(`DELETE FROM ${table} WHERE id = ? AND board_id = ?`).run(entry.id, board.id);
+    bumpBoardUpdatedAt(db, board.id, now);
+  });
+  run();
+}
+
+/** Apply a new order: position = index in the validated permutation. */
+function reorderStructureEntries(db, board, kind, body) {
+  const { table } = STRUCTURE[kind];
+  const now = new Date().toISOString();
+
+  const run = db.transaction(() => {
+    const rows = listStructureRows(db, kind, board.id);
+    const ids = readStructureOrder(body, rows, kind);
+    const update = db.prepare(`UPDATE ${table} SET position = ? WHERE id = ? AND board_id = ?`);
+    ids.forEach((id, index) => update.run(index, id, board.id));
+    bumpBoardUpdatedAt(db, board.id, now);
+  });
+  run();
 }
 
 // ---------------------------------------------------------------------------
@@ -590,6 +815,42 @@ export function createApp({ dbPath, publicDir, rateLimitMax } = {}) {
     const activeBoardId = remove();
     res.json({ ok: true, activeBoardId });
   });
+
+  // Structure: phases (groups) and columns (statuses) (v1.3) -----------------
+  // Every mutation returns the full board-state payload so the client can apply
+  // it with applyBoardPayload. Only the structure rows, the board's updated_at
+  // and (on delete) the moved items' updated_at change; settings, names, item
+  // fields and assignments are never touched here.
+  for (const [kind, segment] of [
+    ['group', 'groups'],
+    ['status', 'statuses'],
+  ]) {
+    api.post(`/boards/:id/${segment}`, (req, res) => {
+      const board = requireBoardRow(db, req.params.id);
+      createStructureEntry(db, board, kind, readBodyObject(req));
+      res.status(201).json(buildBoardPayload(db, findBoardRow(db, board.id)));
+    });
+
+    api.post(`/boards/:id/${segment}/order`, (req, res) => {
+      const board = requireBoardRow(db, req.params.id);
+      reorderStructureEntries(db, board, kind, readBodyObject(req));
+      res.json(buildBoardPayload(db, findBoardRow(db, board.id)));
+    });
+
+    api.patch(`/boards/:id/${segment}/:entryId`, (req, res) => {
+      const board = requireBoardRow(db, req.params.id);
+      const entry = requireStructureRow(db, kind, board.id, req.params.entryId);
+      patchStructureEntry(db, board, kind, entry, readBodyObject(req));
+      res.json(buildBoardPayload(db, findBoardRow(db, board.id)));
+    });
+
+    api.delete(`/boards/:id/${segment}/:entryId`, (req, res) => {
+      const board = requireBoardRow(db, req.params.id);
+      const entry = requireStructureRow(db, kind, board.id, req.params.entryId);
+      deleteStructureEntry(db, board, kind, entry);
+      res.json(buildBoardPayload(db, findBoardRow(db, board.id)));
+    });
+  }
 
   // Items -------------------------------------------------------------------
   api.post('/boards/:id/items', (req, res) => {

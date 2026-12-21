@@ -1292,6 +1292,17 @@ test('unknown ids and unknown API routes return JSON 404 errors', async () => {
       ['PATCH', '/api/boards/999', { name: 'x' }],
       ['DELETE', '/api/boards/999'],
       ['POST', '/api/boards/999/items', { title: 'x' }],
+      // v1.3 structure endpoints: the board is resolved before anything else.
+      ['POST', '/api/boards/999/groups', { name: 'x' }],
+      ['POST', '/api/boards/999/statuses', { name: 'x' }],
+      ['PATCH', '/api/boards/999/groups/1', { name: 'x' }],
+      ['PATCH', '/api/boards/999/statuses/1', { name: 'x' }],
+      ['DELETE', '/api/boards/999/groups/1'],
+      ['DELETE', '/api/boards/999/statuses/1'],
+      ['POST', '/api/boards/999/groups/order', { groupIds: [] }],
+      ['POST', '/api/boards/999/statuses/order', { statusIds: [] }],
+      ['POST', '/api/boards/abc/groups', { name: 'x' }],
+      ['DELETE', '/api/boards/abc/statuses/1'],
     ];
     for (const [method, pathname, body] of missingBoardCases) {
       assertError(await call(baseUrl, method, pathname, body), 404, 'Board not found.');
@@ -1304,6 +1315,42 @@ test('unknown ids and unknown API routes return JSON 404 errors', async () => {
     ];
     for (const [method, pathname, body] of missingItemCases) {
       assertError(await call(baseUrl, method, pathname, body), 404, 'Item not found.');
+    }
+
+    // Structure entries that are unknown, malformed or belong to another board
+    // are 404 with a kind-specific message ("order" is not a numeric id either).
+    const missingGroupCases = [
+      ['PATCH', '/api/boards/1/groups/999', { name: 'x' }],
+      ['PATCH', '/api/boards/1/groups/abc', { name: 'x' }],
+      ['PATCH', '/api/boards/1/groups/0', { name: 'x' }],
+      ['PATCH', '/api/boards/1/groups/1.5', { name: 'x' }],
+      ['PATCH', '/api/boards/1/groups/3', { name: 'x' }], // group of board 2
+      ['PATCH', '/api/boards/1/groups/order', { name: 'x' }],
+      ['DELETE', '/api/boards/1/groups/999'],
+      ['DELETE', '/api/boards/1/groups/abc'],
+      ['DELETE', '/api/boards/1/groups/3'],
+      ['DELETE', '/api/boards/1/groups/order'],
+      ['PATCH', '/api/boards/2/groups/1', { name: 'x' }], // board 1's group via board 2
+      ['DELETE', '/api/boards/2/groups/1'],
+    ];
+    for (const [method, pathname, body] of missingGroupCases) {
+      assertError(await call(baseUrl, method, pathname, body), 404, 'Phase not found.');
+    }
+    const missingStatusCases = [
+      ['PATCH', '/api/boards/1/statuses/999', { name: 'x' }],
+      ['PATCH', '/api/boards/1/statuses/abc', { name: 'x' }],
+      ['PATCH', '/api/boards/1/statuses/0', { name: 'x' }],
+      ['PATCH', '/api/boards/1/statuses/6', { name: 'x' }], // status of board 2
+      ['PATCH', '/api/boards/1/statuses/order', { name: 'x' }],
+      ['DELETE', '/api/boards/1/statuses/999'],
+      ['DELETE', '/api/boards/1/statuses/abc'],
+      ['DELETE', '/api/boards/1/statuses/6'],
+      ['DELETE', '/api/boards/1/statuses/order'],
+      ['PATCH', '/api/boards/2/statuses/1', { name: 'x' }], // board 1's status via board 2
+      ['DELETE', '/api/boards/2/statuses/1'],
+    ];
+    for (const [method, pathname, body] of missingStatusCases) {
+      assertError(await call(baseUrl, method, pathname, body), 404, 'Column not found.');
     }
 
     // Unknown routes / methods under /api: generic JSON 404.
@@ -1319,6 +1366,13 @@ test('unknown ids and unknown API routes return JSON 404 errors', async () => {
       ['GET', '/api/boards/1/unknown'],
       ['PATCH', '/api/boards'],
       ['POST', '/api/boards/1'],
+      ['GET', '/api/boards/1/groups'],
+      ['GET', '/api/boards/1/statuses'],
+      ['GET', '/api/boards/1/groups/1'],
+      ['GET', '/api/boards/1/groups/order'],
+      ['POST', '/api/boards/1/groups/1'],
+      ['PUT', '/api/boards/1/statuses/1'],
+      ['DELETE', '/api/boards/1/groups/order/extra'],
     ];
     for (const [method, pathname, body] of unknownRouteCases) {
       assertError(await call(baseUrl, method, pathname, body), 404, 'Not found.');
@@ -1342,6 +1396,9 @@ test('malformed JSON bodies return 400 JSON errors without changing state', asyn
       ['POST', '/api/boards/1/items', '{"title": "x"'],
       ['PATCH', '/api/items/1', '{"title": }'],
       ['POST', '/api/reset', 'not json'],
+      ['POST', '/api/boards/1/groups', '{"name": }'],
+      ['PATCH', '/api/boards/1/groups/1', '{"name": }'],
+      ['POST', '/api/boards/1/statuses/order', '{"statusIds": [1,'],
     ];
     for (const [method, pathname, raw] of malformed) {
       const result = await callRaw(baseUrl, method, pathname, raw, json);
@@ -1355,6 +1412,8 @@ test('malformed JSON bodies return 400 JSON errors without changing state', asyn
     }
     assertError(await callRaw(baseUrl, 'POST', '/api/boards', '[1, 2]', json), 400, /JSON object/);
     assertError(await callRaw(baseUrl, 'PATCH', '/api/items/1', '[]', json), 400, /JSON object/);
+    assertError(await callRaw(baseUrl, 'POST', '/api/boards/1/groups/order', '[1, 2]', json), 400, /JSON object/);
+    assertError(await callRaw(baseUrl, 'PATCH', '/api/boards/1/statuses/1', '[]', json), 400, /JSON object/);
 
     // Empty body with a JSON content type is a bad request, not a crash.
     const empty = await callRaw(baseUrl, 'POST', '/api/boards', '', json);
@@ -1580,5 +1639,887 @@ test('PATCH/DELETE people validate input, cascade assignments and protect the cu
     assert.equal(reset.people.length, 6);
     assert.deepEqual(reset.currentUser, EXPECTED_PEOPLE[5]);
     assert.ok(reset.items.some((item) => item.assignees.some((person) => person.id === 2)));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v1.3 — Structure management: phases (groups) & columns (statuses)
+// ---------------------------------------------------------------------------
+
+const BOARD_PAYLOAD_KEYS = ['board', 'currentUser', 'groups', 'items', 'meta', 'people', 'priorities', 'statuses'];
+
+/** Every structure endpoint returns the full board-state payload, same shape as GET board. */
+function assertBoardPayload(payload) {
+  assert.deepEqual(Object.keys(payload).sort(), BOARD_PAYLOAD_KEYS);
+  assert.ok(Array.isArray(payload.groups) && Array.isArray(payload.statuses) && Array.isArray(payload.items));
+  assert.equal(payload.meta.itemCount, payload.items.length);
+  assert.equal(payload.meta.teamCount, payload.people.length);
+  assertIso(payload.board.updatedAt);
+  return payload;
+}
+
+test('POST groups/statuses append entries with first-unused default colours and explicit colours', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+    const beforeItems = before.items;
+
+    // Default colour = first palette colour unused by a phase on this board.
+    // Board 1 phases use #579bfc and #00c875 -> #fdab3d. Name is trimmed, position = max + 1.
+    let payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: '  Phase 3  ' }), 201);
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.groups, [
+      { id: 1, name: 'Feb Week 1', color: '#579bfc', position: 0 },
+      { id: 2, name: 'Feb Week 2', color: '#00c875', position: 1 },
+      { id: 5, name: 'Phase 3', color: '#fdab3d', position: 2 },
+    ]);
+    assert.deepEqual(payload.statuses, before.statuses);
+    assert.deepEqual(payload.items, beforeItems); // structure changes never touch items
+    assert.deepEqual(payload.people, before.people);
+    assert.deepEqual(payload.currentUser, before.currentUser);
+    assert.deepEqual(payload.priorities, before.priorities);
+    assert.deepEqual(payload.meta, { itemCount: 11, teamCount: 6 });
+    assert.equal(payload.board.kanbanColumn, 'status');
+    assert.equal(payload.board.divideEnabled, true);
+    assert.equal(payload.board.divideBy, 'group');
+    assert.equal(payload.board.name, 'ABC February Catering');
+    assert.equal(payload.board.icon, '🧁');
+    assert.equal(payload.board.createdAt, before.board.createdAt);
+    assertIso(payload.board.updatedAt);
+    assert.notEqual(payload.board.updatedAt, before.board.updatedAt); // bumped
+
+    // Next default: #a25ddc (the first unused palette colour after #fdab3d).
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Phase 4' }), 201);
+    assert.deepEqual(payload.groups.at(-1), { id: 6, name: 'Phase 4', color: '#a25ddc', position: 3 });
+
+    // Explicit colour: stored lowercase; the name is trimmed.
+    payload = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/groups', { name: '  Phase 5  ', color: '#A1B2C3' }),
+      201,
+    );
+    assert.deepEqual(payload.groups.at(-1), { id: 7, name: 'Phase 5', color: '#a1b2c3', position: 4 });
+
+    // Explicit colours may repeat an existing colour and are still normalised.
+    payload = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Phase 6', color: '#579BFC' }),
+      201,
+    );
+    assert.deepEqual(payload.groups.at(-1), { id: 8, name: 'Phase 6', color: '#579bfc', position: 5 });
+
+    // A phase may share a name with a column (duplicate checks are per kind).
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Baking' }), 201);
+    assert.deepEqual(payload.groups.at(-1), { id: 9, name: 'Baking', color: '#e2445c', position: 6 });
+
+    // Columns on board 1 use #0086c0,#fdab3d,#a25ddc,#00c875,#e2445c -> first unused #579bfc.
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Blocked' }), 201);
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.statuses.at(-1), { id: 11, name: 'Blocked', color: '#579bfc', position: 5 });
+    assert.deepEqual(payload.items, beforeItems);
+    assert.notEqual(payload.board.updatedAt, before.board.updatedAt);
+
+    // Next default: #c4c4c4.
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Waiting' }), 201);
+    assert.deepEqual(payload.statuses.at(-1), { id: 12, name: 'Waiting', color: '#c4c4c4', position: 6 });
+
+    // Explicit colour; a column may share a name with a phase ("Phase 3" exists as a phase).
+    payload = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Phase 3', color: '#00C875' }),
+      201,
+    );
+    assert.deepEqual(payload.statuses.at(-1), { id: 13, name: 'Phase 3', color: '#00c875', position: 7 });
+    assert.deepEqual(payload.items, beforeItems);
+
+    // Board 2 defaults look at board 2's own entries, not board 1's.
+    const board2Before = await getState(baseUrl, 2);
+    // Board 2 phases use #579bfc, #a25ddc -> first unused #00c875.
+    let board2 = expectJson(await call(baseUrl, 'POST', '/api/boards/2/groups', { name: 'Sprint 3' }), 201);
+    assert.deepEqual(board2.groups.at(-1), { id: 10, name: 'Sprint 3', color: '#00c875', position: 2 });
+    // Board 2 columns use #c4c4c4,#fdab3d,#a25ddc,#00c875,#e2445c -> first unused #579bfc.
+    board2 = expectJson(await call(baseUrl, 'POST', '/api/boards/2/statuses', { name: 'Blocked' }), 201);
+    assert.deepEqual(board2.statuses.at(-1), { id: 14, name: 'Blocked', color: '#579bfc', position: 5 });
+    assert.deepEqual(board2.items, board2Before.items);
+    assert.equal(board2.meta.itemCount, 8);
+
+    // Board 1 is unaffected by board 2's additions.
+    const board1 = await getState(baseUrl, 1);
+    assert.deepEqual(board1.groups.map((group) => group.id), [1, 2, 5, 6, 7, 8, 9]);
+    assert.deepEqual(board1.statuses.map((status) => status.id), [1, 2, 3, 4, 5, 11, 12, 13]);
+    assert.deepEqual(board1.items, beforeItems);
+
+    // Board summaries show the bumped updatedAt and unchanged item counts.
+    const { boards } = expectJson(await call(baseUrl, 'GET', '/api/boards'));
+    assert.deepEqual(boards.map((board) => [board.id, board.itemCount]), [[1, 11], [2, 8]]);
+    assert.notEqual(boards[0].updatedAt, before.board.updatedAt);
+    assert.notEqual(boards[1].updatedAt, board2Before.board.updatedAt);
+  });
+});
+
+test('default structure colours fall back to palette[count % length] once all ten colours are used', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    // New board: phases Phase 1 #579bfc / Phase 2 #a25ddc; five template columns.
+    const created = expectJson(await call(baseUrl, 'POST', '/api/boards', { name: 'Palette Board' }), 201);
+    const boardId = created.board.id;
+    assert.equal(boardId, 3);
+
+    // First eight new phases get every remaining palette colour in order; creates 9
+    // and 10 find all ten colours used and fall back to palette[count % 10].
+    const expectedPhaseColors = [
+      '#00c875',
+      '#fdab3d',
+      '#e2445c',
+      '#c4c4c4',
+      '#0086c0',
+      '#ffcb00',
+      '#9cd326',
+      '#ff7575',
+      '#579bfc', // count 10 -> palette[0]
+      '#00c875', // count 11 -> palette[1]
+    ];
+    let payload;
+    for (const [index, expectedColor] of expectedPhaseColors.entries()) {
+      payload = expectJson(
+        await call(baseUrl, 'POST', `/api/boards/${boardId}/groups`, { name: `Extra phase ${index + 1}` }),
+        201,
+      );
+      const added = payload.groups.find((group) => group.name === `Extra phase ${index + 1}`);
+      assert.ok(added, `phase ${index + 1} should exist`);
+      assert.equal(added.color, expectedColor, `phase create ${index + 1}`);
+      assert.equal(added.position, 2 + index);
+      assert.equal(payload.groups.length, 2 + index + 1);
+      assert.equal(payload.items.length, 0);
+      assert.equal(payload.meta.itemCount, 0);
+    }
+    assert.deepEqual(
+      payload.groups.map((group) => group.color),
+      ['#579bfc', '#a25ddc', ...expectedPhaseColors],
+    );
+
+    // Seven new columns: the first five fill the unused palette colours, then the
+    // count-based fallback takes over (count 10 -> palette[0], count 11 -> palette[1]).
+    const expectedStatusColors = [
+      '#579bfc',
+      '#0086c0',
+      '#ffcb00',
+      '#9cd326',
+      '#ff7575',
+      '#579bfc', // count 10 -> palette[0]
+      '#00c875', // count 11 -> palette[1]
+    ];
+    for (const [index, expectedColor] of expectedStatusColors.entries()) {
+      payload = expectJson(
+        await call(baseUrl, 'POST', `/api/boards/${boardId}/statuses`, { name: `Extra column ${index + 1}` }),
+        201,
+      );
+      const added = payload.statuses.find((status) => status.name === `Extra column ${index + 1}`);
+      assert.ok(added, `column ${index + 1} should exist`);
+      assert.equal(added.color, expectedColor, `column create ${index + 1}`);
+      assert.equal(added.position, 5 + index);
+      assert.equal(payload.statuses.length, 5 + index + 1);
+    }
+    assert.deepEqual(
+      payload.statuses.map((status) => status.color),
+      ['#c4c4c4', '#fdab3d', '#a25ddc', '#00c875', '#e2445c', ...expectedStatusColors],
+    );
+    // Adding structure entries never creates or changes items; the seeded board is untouched.
+    assert.deepEqual(payload.items, []);
+    assert.equal(payload.meta.itemCount, 0);
+    const board1 = await getState(baseUrl, 1);
+    assert.equal(board1.groups.length, 2);
+    assert.equal(board1.statuses.length, 5);
+    assert.equal(board1.items.length, 11);
+  });
+});
+
+test('structure create/update validate names, colours and duplicates with exact 400 messages', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+
+    // ---- name validation (create) ----
+    const invalidNames = [
+      [{}, 'Name is required.'],
+      [{ name: '' }, 'Name is required.'],
+      [{ name: '   ' }, 'Name is required.'],
+      [{ name: 42 }, 'Name must be a string.'],
+      [{ name: null }, 'Name must be a string.'],
+      [{ name: true }, 'Name must be a string.'],
+      [{ name: ['x'] }, 'Name must be a string.'],
+      [{ name: { text: 'x' } }, 'Name must be a string.'],
+      [{ name: 'N'.repeat(61) }, 'Name must be 60 characters or fewer.'],
+    ];
+    for (const [body, expected] of invalidNames) {
+      assertError(await call(baseUrl, 'POST', '/api/boards/1/groups', body), 400, expected);
+      assertError(await call(baseUrl, 'POST', '/api/boards/1/statuses', body), 400, expected);
+    }
+
+    // ---- colour validation (create): regex ^#[0-9a-fA-F]{6}$, no trimming ----
+    const invalidColors = [
+      '579bfc',
+      '#fff',
+      '#12345',
+      '#1234567',
+      '#12345g',
+      '#gggggg',
+      '',
+      ' #579bfc',
+      '#579bfc ',
+      123,
+      null,
+      true,
+      ['#579bfc'],
+      { hex: '#579bfc' },
+    ];
+    for (const color of invalidColors) {
+      assertError(
+        await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Valid phase', color }),
+        400,
+        'Color must be a hex value like #579bfc.',
+      );
+      assertError(
+        await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Valid column', color }),
+        400,
+        'Color must be a hex value like #579bfc.',
+      );
+    }
+
+    // ---- duplicate names: case-insensitive after trimming, within board + kind ----
+    for (const name of ['Feb Week 1', 'feb week 1', '  FEB WEEK 2  ']) {
+      assertError(
+        await call(baseUrl, 'POST', '/api/boards/1/groups', { name }),
+        400,
+        'A phase with that name already exists.',
+      );
+    }
+    for (const name of ['Baking', 'baking', '  STUCK  ', 'Gathering ingredients']) {
+      assertError(
+        await call(baseUrl, 'POST', '/api/boards/1/statuses', { name }),
+        400,
+        'A column with that name already exists.',
+      );
+    }
+    assert.deepEqual(await getState(baseUrl, 1), before); // nothing created, no timestamp moved
+
+    // ---- boundaries and trimming ----
+    const longName = 'N'.repeat(60);
+    let payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: longName }), 201);
+    assert.deepEqual(payload.groups.at(-1), { id: 5, name: longName, color: '#fdab3d', position: 2 });
+    payload = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/groups', { name: '  Trimmed Phase  ', color: '#ABCDEF' }),
+      201,
+    );
+    assert.deepEqual(payload.groups.at(-1), { id: 6, name: 'Trimmed Phase', color: '#abcdef', position: 3 });
+
+    // Same names are allowed across kinds and across boards (uniqueness is per board + kind).
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Baking' }), 201);
+    assert.deepEqual(payload.groups.at(-1), { id: 7, name: 'Baking', color: '#a25ddc', position: 4 });
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Sprint 1' }), 201);
+    assert.deepEqual(payload.groups.at(-1), { id: 8, name: 'Sprint 1', color: '#e2445c', position: 5 });
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Feb Week 1' }), 201);
+    assert.deepEqual(payload.statuses.at(-1), { id: 11, name: 'Feb Week 1', color: '#579bfc', position: 5 });
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Not started' }), 201);
+    assert.deepEqual(payload.statuses.at(-1), { id: 12, name: 'Not started', color: '#c4c4c4', position: 6 });
+
+    // ---- PATCH validation: every failed request leaves the board byte-identical ----
+    const beforePatch = await getState(baseUrl, 1);
+    for (const [body, expected] of [
+      [{ name: '' }, 'Name is required.'],
+      [{ name: '   ' }, 'Name is required.'],
+      [{ name: 42 }, 'Name must be a string.'],
+      [{ name: null }, 'Name must be a string.'],
+      [{ name: 'N'.repeat(61) }, 'Name must be 60 characters or fewer.'],
+      [{ name: 'feb week 2' }, 'A phase with that name already exists.'], // clashes with group 2
+      [{ name: 'trimmed phase' }, 'A phase with that name already exists.'], // clashes with group 6
+      [{ name: 'n'.repeat(60) }, 'A phase with that name already exists.'], // case-insensitive vs group 5
+      [{ name: 'baking' }, 'A phase with that name already exists.'], // clashes with group 7
+    ]) {
+      assertError(await call(baseUrl, 'PATCH', '/api/boards/1/groups/1', body), 400, expected);
+    }
+    for (const color of ['red', '', null, 42, '#12345', '#1234567', '579bfc', ['#579bfc']]) {
+      assertError(
+        await call(baseUrl, 'PATCH', '/api/boards/1/groups/1', { color }),
+        400,
+        'Color must be a hex value like #579bfc.',
+      );
+      assertError(
+        await call(baseUrl, 'PATCH', '/api/boards/1/statuses/1', { color }),
+        400,
+        'Color must be a hex value like #579bfc.',
+      );
+    }
+    for (const [body, expected] of [
+      [{ name: '' }, 'Name is required.'],
+      [{ name: 42 }, 'Name must be a string.'],
+      [{ name: 'N'.repeat(61) }, 'Name must be 60 characters or fewer.'],
+      [{ name: 'baking' }, 'A column with that name already exists.'], // clashes with column 2
+      [{ name: 'FEB WEEK 1' }, 'A column with that name already exists.'], // clashes with column 11
+      [{ name: 'not started' }, 'A column with that name already exists.'], // clashes with column 12
+    ]) {
+      assertError(await call(baseUrl, 'PATCH', '/api/boards/1/statuses/1', body), 400, expected);
+    }
+    // Valid name + invalid colour is still rejected before anything is written.
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/boards/1/groups/1', { name: 'New Name', color: 'nope' }),
+      400,
+      'Color must be a hex value like #579bfc.',
+    );
+    assert.deepEqual(await getState(baseUrl, 1), beforePatch);
+
+    // ---- duplicate checks are per board: board 2 accepts board 1's group/column names ----
+    const board2 = expectJson(await call(baseUrl, 'POST', '/api/boards/2/groups', { name: 'Feb Week 1' }), 201);
+    assert.equal(board2.groups.at(-1).id, 9);
+    assert.equal(board2.groups.at(-1).name, 'Feb Week 1');
+    const board2b = expectJson(await call(baseUrl, 'POST', '/api/boards/2/statuses', { name: 'Baking' }), 201);
+    assert.equal(board2b.statuses.at(-1).id, 13);
+    assert.equal(board2b.statuses.at(-1).name, 'Baking');
+    assert.deepEqual(await getState(baseUrl, 1), beforePatch); // board 1 untouched
+
+    // Duplicate detection folds case for non-ASCII letters too (not just ASCII).
+    const accented = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Équipe Créative' }),
+      201,
+    );
+    assert.equal(accented.groups.at(-1).id, 10);
+    assert.equal(accented.groups.at(-1).name, 'Équipe Créative');
+    assertError(
+      await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'équipe créative' }),
+      400,
+      'A phase with that name already exists.',
+    );
+    assertError(
+      await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'ÉQUIPE CRÉATIVE' }),
+      400,
+      'A phase with that name already exists.',
+    );
+  });
+});
+
+test('PATCH groups/statuses renames/recolours, allows case-only renames and treats {} as a no-op', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+
+    // {} (and only unknown fields) is a true no-op: identical payload, updatedAt not bumped.
+    for (const pathname of ['/api/boards/1/groups/1', '/api/boards/1/statuses/2']) {
+      assert.deepEqual(expectJson(await call(baseUrl, 'PATCH', pathname, {})), before);
+      assert.deepEqual(expectJson(await call(baseUrl, 'PATCH', pathname, { position: 99, foo: 'bar' })), before);
+    }
+
+    // Rename only: colour/position untouched, board.updatedAt bumped, everything else intact.
+    let payload = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1/groups/1', { name: '  Week One  ' }));
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.groups, [
+      { id: 1, name: 'Week One', color: '#579bfc', position: 0 },
+      { id: 2, name: 'Feb Week 2', color: '#00c875', position: 1 },
+    ]);
+    assert.deepEqual(payload.statuses, before.statuses);
+    assert.deepEqual(payload.items, before.items);
+    assert.equal(payload.board.kanbanColumn, 'status');
+    assert.equal(payload.board.divideBy, 'group');
+    assert.equal(payload.board.divideEnabled, true);
+    assert.equal(payload.board.name, before.board.name);
+    assert.equal(payload.board.icon, before.board.icon);
+    assert.equal(payload.board.createdAt, before.board.createdAt);
+    assertIso(payload.board.updatedAt);
+    assert.notEqual(payload.board.updatedAt, before.board.updatedAt);
+
+    // Case-only rename of the same entry is allowed...
+    payload = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1/groups/2', { name: 'FEB WEEK 2' }));
+    assert.deepEqual(payload.groups[1], { id: 2, name: 'FEB WEEK 2', color: '#00c875', position: 1 });
+    // ...but a case-insensitive clash with another entry is rejected without writes.
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/boards/1/groups/2', { name: 'WEEK ONE' }),
+      400,
+      'A phase with that name already exists.',
+    );
+    assert.deepEqual(await getState(baseUrl, 1), payload);
+
+    // Recolour only: name/position untouched, hex stored lowercase.
+    payload = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1/groups/2', { color: '#E2445C' }));
+    assert.deepEqual(payload.groups[1], { id: 2, name: 'FEB WEEK 2', color: '#e2445c', position: 1 });
+    // Colours may be shared between entries; case-only rename + recolour together is fine.
+    payload = expectJson(
+      await call(baseUrl, 'PATCH', '/api/boards/1/groups/1', { name: 'WEEK ONE', color: '#E2445C' }),
+    );
+    assert.deepEqual(payload.groups[0], { id: 1, name: 'WEEK ONE', color: '#e2445c', position: 0 });
+    assert.deepEqual(payload.groups[1], { id: 2, name: 'FEB WEEK 2', color: '#e2445c', position: 1 });
+    assert.deepEqual(payload.items, before.items);
+
+    // Columns: rename + recolour (trimmed, lowercased) work the same way.
+    payload = expectJson(
+      await call(baseUrl, 'PATCH', '/api/boards/1/statuses/2', { name: '  Baking  ', color: '#FDAB3D' }),
+    );
+    assert.deepEqual(payload.statuses[1], { id: 2, name: 'Baking', color: '#fdab3d', position: 1 });
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/boards/1/statuses/2', { name: 'gathering ingredients' }),
+      400,
+      'A column with that name already exists.',
+    );
+    assert.deepEqual(await getState(baseUrl, 1), payload);
+
+    // Duplicate checks are per kind: a column may take a phase's name and vice versa.
+    payload = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1/statuses/1', { name: 'WEEK ONE' }));
+    assert.deepEqual(payload.statuses[0], { id: 1, name: 'WEEK ONE', color: '#0086c0', position: 0 });
+    payload = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1/groups/2', { name: 'baking' }));
+    assert.deepEqual(payload.groups[1], { id: 2, name: 'baking', color: '#e2445c', position: 1 });
+
+    // Board-level invariants held throughout.
+    assert.equal(payload.board.kanbanColumn, 'status');
+    assert.equal(payload.board.divideEnabled, true);
+    assert.equal(payload.board.divideBy, 'group');
+    assert.equal(payload.board.name, 'ABC February Catering');
+    assert.equal(payload.board.icon, '🧁');
+    assert.deepEqual(payload.items, before.items);
+    assert.deepEqual(payload.meta, before.meta);
+    assert.deepEqual(payload.people, before.people);
+    assert.deepEqual(payload.currentUser, before.currentUser);
+    assert.equal(payload.groups.length, 2);
+    assert.equal(payload.statuses.length, 5);
+  });
+});
+
+test('reordering groups/statuses accepts only exact permutations and bumps board.updatedAt', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+    const groupOrderError = 'groupIds must list every phase exactly once.';
+    const statusOrderError = 'statusIds must list every column exactly once.';
+
+    // Invalid phase orders: missing key, wrong type/length, duplicates, unknown/other-board/non-number ids.
+    for (const body of [
+      {},
+      { groupIds: null },
+      { groupIds: '1,2' },
+      { groupIds: 5 },
+      { groupIds: { 0: 1, 1: 2 } },
+      { ids: [2, 1] },
+      { phaseIds: [2, 1] },
+      { groupIds: [] },
+      { groupIds: [1] },
+      { groupIds: [2] },
+      { groupIds: [1, 2, 3] },
+      { groupIds: [1, 1] },
+      { groupIds: [2, 2] },
+      { groupIds: [2, 3] }, // 3 is a phase of board 2
+      { groupIds: [0, 1] },
+      { groupIds: [1, '2'] },
+      { groupIds: [null, 2] },
+      { groupIds: [1, 2.5] },
+    ]) {
+      assertError(await call(baseUrl, 'POST', '/api/boards/1/groups/order', body), 400, groupOrderError);
+    }
+    // Invalid column orders: board 1 has columns 1-5; 6 is board 2's first column.
+    for (const body of [
+      {},
+      { statusIds: null },
+      { statusIds: '1,2,3,4,5' },
+      { statusIds: [1, 2, 3, 4] },
+      { statusIds: [1, 2, 3, 4, 5, 6] },
+      { statusIds: [1, 2, 3, 4, 4] },
+      { statusIds: [1, 2, 3, 4, 6] },
+      { statusIds: [1, 2, 3, 4, 0] },
+      { statusIds: [1, 2, 3, 4, '5'] },
+      { ids: [1, 2, 3, 4, 5] },
+    ]) {
+      assertError(await call(baseUrl, 'POST', '/api/boards/1/statuses/order', body), 400, statusOrderError);
+    }
+    // A bare array body is not a JSON object.
+    assertError(
+      await call(baseUrl, 'POST', '/api/boards/1/groups/order', [2, 1]),
+      400,
+      'Request body must be a JSON object.',
+    );
+    assertError(
+      await call(baseUrl, 'POST', '/api/boards/1/statuses/order', [2, 1]),
+      400,
+      'Request body must be a JSON object.',
+    );
+    // None of the rejected requests changed anything, including updatedAt.
+    assert.deepEqual(await getState(baseUrl, 1), before);
+
+    // Valid phase order: positions become 0..n-1 in array order; items/settings untouched.
+    let payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups/order', { groupIds: [2, 1] }));
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.groups, [
+      { id: 2, name: 'Feb Week 2', color: '#00c875', position: 0 },
+      { id: 1, name: 'Feb Week 1', color: '#579bfc', position: 1 },
+    ]);
+    assert.deepEqual(payload.items, before.items);
+    assert.deepEqual(payload.statuses, before.statuses);
+    assert.equal(payload.board.kanbanColumn, 'status');
+    assert.equal(payload.board.divideBy, 'group');
+    assert.equal(payload.board.name, 'ABC February Catering');
+    assert.equal(payload.board.icon, '🧁');
+    assertIso(payload.board.updatedAt);
+    assert.notEqual(payload.board.updatedAt, before.board.updatedAt);
+
+    // Reorder back: payload follows position (and id on ties).
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups/order', { groupIds: [1, 2] }));
+    assert.deepEqual(payload.groups.map((group) => [group.id, group.position]), [[1, 0], [2, 1]]);
+    assert.deepEqual(payload.items, before.items);
+
+    // Valid column order with the board on non-default settings (Kanban: priority, divide: status).
+    payload = expectJson(
+      await call(baseUrl, 'PATCH', '/api/boards/1', { kanbanColumn: 'priority', divideBy: 'status' }),
+    );
+    assert.equal(payload.board.kanbanColumn, 'priority');
+    assert.equal(payload.board.divideBy, 'status');
+    payload = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/statuses/order', { statusIds: [5, 3, 1, 4, 2] }),
+    );
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.statuses, [
+      { id: 5, name: 'Stuck', color: '#e2445c', position: 0 },
+      { id: 3, name: 'Packing', color: '#a25ddc', position: 1 },
+      { id: 1, name: 'Gathering ingredients', color: '#0086c0', position: 2 },
+      { id: 4, name: 'Delivered', color: '#00c875', position: 3 },
+      { id: 2, name: 'Baking', color: '#fdab3d', position: 4 },
+    ]);
+    // Reorder touches only positions: item references, fields and order are unchanged.
+    assert.deepEqual(payload.items, before.items);
+    assert.deepEqual(payload.groups.map((group) => group.id), [1, 2]);
+    assert.equal(payload.board.kanbanColumn, 'priority');
+    assert.equal(payload.board.divideBy, 'status');
+    assert.equal(payload.board.divideEnabled, true);
+    assertIso(payload.board.updatedAt);
+    assert.notEqual(payload.board.updatedAt, before.board.updatedAt); // still bumped (seed timestamp)
+
+    // Board 2 is untouched by board 1's reorders.
+    const board2 = await getState(baseUrl, 2);
+    assert.deepEqual(board2.statuses.map((status) => status.id), [6, 7, 8, 9, 10]);
+  });
+});
+
+test('deleting a phase moves its items to the first remaining phase and bumps only moved items', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+    const seedBoardUpdatedAt = before.board.updatedAt;
+    const seedItemUpdatedAt = before.items[0].updatedAt;
+
+    // Deleting an empty phase touches no item at all.
+    let payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Temp Phase' }), 201);
+    assert.deepEqual(payload.groups.at(-1), { id: 5, name: 'Temp Phase', color: '#fdab3d', position: 2 });
+    payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/groups/5')); // no body required
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.groups, before.groups);
+    assert.deepEqual(payload.items, before.items); // no item moved, so no item timestamp bumped
+    assert.deepEqual(payload.statuses, before.statuses);
+    assert.notEqual(payload.board.updatedAt, seedBoardUpdatedAt);
+
+    // Deleting "Feb Week 2" (positions 6-10, items 7-11) moves them to the first remaining
+    // phase, "Feb Week 1" (id 1). Payload is the full board state.
+    payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/groups/2'));
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.groups, [{ id: 1, name: 'Feb Week 1', color: '#579bfc', position: 0 }]);
+    assert.deepEqual(payload.statuses, before.statuses);
+    assert.deepEqual(payload.meta, before.meta);
+    assert.equal(payload.board.name, before.board.name);
+    assert.equal(payload.board.icon, before.board.icon);
+    assert.equal(payload.board.kanbanColumn, 'status');
+    assert.equal(payload.board.divideEnabled, true);
+    assert.equal(payload.board.divideBy, 'group');
+    assertIso(payload.board.updatedAt);
+    assert.notEqual(payload.board.updatedAt, seedBoardUpdatedAt);
+
+    // Items survive with their order, position, assignees and every other field.
+    assert.equal(payload.items.length, 11);
+    assert.deepEqual(payload.items.map((item) => item.id), before.items.map((item) => item.id));
+    assert.deepEqual(payload.items.map((item) => item.position), before.items.map((item) => item.position));
+    const movedIds = [7, 8, 9, 10, 11];
+    for (const original of before.items) {
+      const item = findItem(payload, original.id);
+      assert.ok(item);
+      assert.equal(item.groupId, 1, `item ${item.id} should now be in Feb Week 1`);
+      // Everything except groupId/updatedAt is byte-identical to the seed payload.
+      assert.deepEqual({ ...item, groupId: original.groupId, updatedAt: original.updatedAt }, original);
+      assertIso(item.updatedAt);
+      if (movedIds.includes(item.id)) {
+        assert.notEqual(item.updatedAt, original.updatedAt, `moved item ${item.id} should bump updatedAt`);
+        assert.notEqual(item.updatedAt, seedItemUpdatedAt);
+      } else {
+        assert.equal(item.updatedAt, original.updatedAt, `item ${item.id} was already in Feb Week 1`);
+      }
+    }
+    assert.deepEqual(payload.items.slice(0, 6).map((item) => item.groupId), [1, 1, 1, 1, 1, 1]);
+    // Board 2 is untouched.
+    assert.equal((await getState(baseUrl, 2)).items.length, 8);
+
+    // Deleting the only remaining phase is rejected and changes nothing (not even updatedAt).
+    const beforeLast = await getState(baseUrl, 1);
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/1/groups/1'), 400, 'A board needs at least one phase.');
+    assert.deepEqual(await getState(baseUrl, 1), beforeLast);
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/1/groups/2'), 404, 'Phase not found.');
+
+    // Destination = first remaining by position, id tiebreak (not by id): delete the
+    // first phase on a fresh board; its items move to the next phase.
+    await withServer({}, async ({ baseUrl: freshUrl }) => {
+      const freshBefore = await getState(freshUrl, 1);
+      const deleted = expectJson(await call(freshUrl, 'DELETE', '/api/boards/1/groups/1'));
+      assert.deepEqual(deleted.groups, [{ id: 2, name: 'Feb Week 2', color: '#00c875', position: 1 }]);
+      assert.equal(deleted.items.length, 11);
+      assert.deepEqual(deleted.items.map((item) => item.groupId), Array(11).fill(2));
+      for (const item of deleted.items) {
+        const original = findItem(freshBefore, item.id);
+        assert.equal(item.position, original.position);
+        assert.deepEqual(item.assigneeIds, original.assigneeIds);
+        assert.deepEqual(item.assignees, original.assignees);
+        if (item.id <= 6) assert.notEqual(item.updatedAt, original.updatedAt, `item ${item.id} moved`);
+        else assert.equal(item.updatedAt, original.updatedAt, `item ${item.id} stayed`);
+      }
+      // Position gaps are kept: the survivor sits at position 1, so a new phase appends at 2
+      // (id 5) and takes the first palette colour not used by the survivor (#579bfc).
+      const added = expectJson(await call(freshUrl, 'POST', '/api/boards/1/groups', { name: 'Phase 3' }), 201);
+      assert.deepEqual(added.groups.at(-1), { id: 5, name: 'Phase 3', color: '#579bfc', position: 2 });
+      assert.equal(added.items.length, 11);
+      assert.ok(added.items.every((item) => item.groupId === 2));
+    });
+  });
+});
+
+test('deleting a column moves its items to the first remaining column and keeps positions/assignees', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+    const seedBoardUpdatedAt = before.board.updatedAt;
+    const seedItemUpdatedAt = before.items[0].updatedAt;
+
+    // Empty column: create then delete; no item is touched.
+    let payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Blocked' }), 201);
+    assert.deepEqual(payload.statuses.at(-1), { id: 11, name: 'Blocked', color: '#579bfc', position: 5 });
+    payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/statuses/11'));
+    assert.deepEqual(payload.statuses, before.statuses);
+    assert.deepEqual(payload.items, before.items);
+    assert.notEqual(payload.board.updatedAt, seedBoardUpdatedAt);
+
+    // Deleting "Baking" (id 2, items 2, 3, 8, 9) moves them to the first remaining
+    // column, "Gathering ingredients" (id 1, position 0). Remaining positions keep their gaps.
+    payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/statuses/2'));
+    assertBoardPayload(payload);
+    assert.deepEqual(payload.statuses, [
+      { id: 1, name: 'Gathering ingredients', color: '#0086c0', position: 0 },
+      { id: 3, name: 'Packing', color: '#a25ddc', position: 2 },
+      { id: 4, name: 'Delivered', color: '#00c875', position: 3 },
+      { id: 5, name: 'Stuck', color: '#e2445c', position: 4 },
+    ]);
+    assert.equal(payload.items.length, 11);
+    assert.deepEqual(payload.items.map((item) => item.id), before.items.map((item) => item.id));
+    assert.deepEqual(payload.items.map((item) => item.position), before.items.map((item) => item.position));
+    assert.deepEqual(payload.meta, before.meta);
+
+    const movedIds = [2, 3, 8, 9];
+    for (const original of before.items) {
+      const item = findItem(payload, original.id);
+      assert.ok(item);
+      // Only statusId/updatedAt may differ; order, position, assignees, everything else stays.
+      assert.deepEqual({ ...item, statusId: original.statusId, updatedAt: original.updatedAt }, original);
+      if (movedIds.includes(item.id)) {
+        assert.equal(item.statusId, 1, `item ${item.id} should now be in Gathering ingredients`);
+        assert.notEqual(item.updatedAt, original.updatedAt);
+        assert.notEqual(item.updatedAt, seedItemUpdatedAt);
+      } else {
+        assert.equal(item.updatedAt, original.updatedAt, `item ${item.id} should be untouched`);
+      }
+    }
+    // Dashboard-relevant grouping changes implicitly: column 1 now holds 6 items (1,2,3,7,8,9).
+    assert.deepEqual(payload.items.filter((item) => item.statusId === 1).map((item) => item.id), [1, 2, 3, 7, 8, 9]);
+    assert.equal(payload.board.kanbanColumn, 'status');
+    assert.equal(payload.board.divideBy, 'group');
+    assert.equal(payload.board.divideEnabled, true);
+    assert.notEqual(payload.board.updatedAt, seedBoardUpdatedAt);
+
+    // The deleted column can no longer be referenced by item create or item PATCH.
+    assertError(
+      await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'Orphan attempt', statusId: 2 }),
+      400,
+      'Status does not belong to this board.',
+    );
+    assertError(
+      await call(baseUrl, 'PATCH', '/api/items/1', { statusId: 2 }),
+      400,
+      'Status does not belong to this board.',
+    );
+
+    // First remaining by position: deleting "Gathering ingredients" (id 1, 6 items) moves
+    // them to "Packing" (id 3, position 2), which is the lowest remaining position.
+    const beforeFirstDelete = expectJson(await call(baseUrl, 'GET', '/api/boards/1'));
+    payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/statuses/1'));
+    assert.deepEqual(payload.statuses.map((status) => status.id), [3, 4, 5]);
+    assert.deepEqual(payload.statuses.map((status) => status.position), [2, 3, 4]);
+    assert.deepEqual(payload.items.filter((item) => item.statusId === 3).map((item) => item.id), [1, 2, 3, 4, 7, 8, 9, 10, 11]);
+    for (const item of payload.items.filter((entry) => entry.statusId === 3)) {
+      const original = findItem(beforeFirstDelete, item.id);
+      if ([1, 2, 3, 7, 8, 9].includes(item.id)) assert.notEqual(item.updatedAt, original.updatedAt);
+      else assert.equal(item.updatedAt, original.updatedAt);
+    }
+    assert.equal(payload.items.length, 11);
+
+    // A new column appends after the current max (position 4 -> 5), gets the first unused
+    // palette colour for columns (#579bfc) and the next id (12: 11 was used and deleted).
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'After deletes' }), 201);
+    assert.deepEqual(payload.statuses.at(-1), { id: 12, name: 'After deletes', color: '#579bfc', position: 5 });
+    assert.deepEqual(payload.statuses.map((status) => status.id), [3, 4, 5, 12]);
+
+    // Board 2 is untouched.
+    const board2 = await getState(baseUrl, 2);
+    assert.deepEqual(board2.statuses.map((status) => status.id), [6, 7, 8, 9, 10]);
+    assert.equal(board2.items.length, 8);
+  });
+});
+
+test('the last phase and the last column cannot be deleted, and items end up in the survivors', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const before = await getState(baseUrl, 1);
+
+    // Delete columns 5, 4, 3 and 2 in turn: every item is reassigned each time and never lost.
+    for (const statusId of [5, 4, 3, 2]) {
+      const payload = expectJson(await call(baseUrl, 'DELETE', `/api/boards/1/statuses/${statusId}`));
+      assert.equal(payload.items.length, 11);
+      assert.deepEqual(payload.items.map((item) => item.id), before.items.map((item) => item.id));
+      assert.ok(payload.items.every((item) => payload.statuses.some((status) => status.id === item.statusId)));
+      for (const item of payload.items) {
+        const original = findItem(before, item.id);
+        assert.equal(item.position, original.position);
+        assert.deepEqual(item.assigneeIds, original.assigneeIds);
+        assert.deepEqual(item.assignees, original.assignees);
+      }
+    }
+    const onlyStatus = await getState(baseUrl, 1);
+    assert.deepEqual(onlyStatus.statuses, [
+      { id: 1, name: 'Gathering ingredients', color: '#0086c0', position: 0 },
+    ]);
+    assert.ok(onlyStatus.items.every((item) => item.statusId === 1));
+
+    // Last column: 400 and the state (including board.updatedAt) is unchanged.
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/1/statuses/1'), 400, 'A board needs at least one column.');
+    assert.deepEqual(await getState(baseUrl, 1), onlyStatus);
+
+    // Delete phase 2: every item ends up in the surviving phase 1.
+    let payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/groups/2'));
+    assert.deepEqual(payload.groups, [{ id: 1, name: 'Feb Week 1', color: '#579bfc', position: 0 }]);
+    assert.ok(payload.items.every((item) => item.groupId === 1));
+    assert.ok(payload.items.every((item) => item.statusId === 1));
+    const onlyPhase = await getState(baseUrl, 1);
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/1/groups/1'), 400, 'A board needs at least one phase.');
+    assert.deepEqual(await getState(baseUrl, 1), onlyPhase);
+
+    // Defaults still work on the one-entry board: new items go to the surviving column/phase.
+    const created = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/items', { title: 'Last item standing' }),
+      201,
+    ).item;
+    assert.equal(created.statusId, 1);
+    assert.equal(created.groupId, 1);
+    assert.equal(created.position, 11);
+
+    // Deleting a column never cascades items (11 seeded + 1 created = 12 now).
+    assertError(await call(baseUrl, 'DELETE', '/api/boards/1/statuses/1'), 400, 'A board needs at least one column.');
+    assert.equal((await getState(baseUrl, 1)).items.length, 12);
+  });
+});
+
+test('structure mutations never change board settings, names or other boards, and reset restores the template', async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const initial = {
+      board1: await getState(baseUrl, 1),
+      board2: await getState(baseUrl, 2),
+      boards: expectJson(await call(baseUrl, 'GET', '/api/boards')),
+    };
+    const settings = {
+      kanbanColumn: 'priority',
+      divideBy: 'status',
+      divideEnabled: true,
+      name: 'ABC February Catering',
+      icon: '🧁',
+    };
+    const assertSettings = (state) => {
+      for (const [key, value] of Object.entries(settings)) {
+        assert.equal(state.board[key], value, `board.${key} must survive structure mutations`);
+      }
+    };
+
+    // Move board 1 to non-default settings; structure edits must leave them alone.
+    let payload = expectJson(
+      await call(baseUrl, 'PATCH', '/api/boards/1', { kanbanColumn: 'priority', divideBy: 'status' }),
+    );
+    assertSettings(payload);
+
+    // Create phase (id 5) + column (id 11) on board 1.
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Phase 3' }), 201);
+    assertSettings(payload);
+    assert.equal(payload.groups.at(-1).id, 5);
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Blocked' }), 201);
+    assertSettings(payload);
+    assert.equal(payload.statuses.at(-1).id, 11);
+
+    // Rename/recolour phase 1 and recolour column 2.
+    payload = expectJson(
+      await call(baseUrl, 'PATCH', '/api/boards/1/groups/1', { name: 'Week One', color: '#e2445c' }),
+    );
+    assertSettings(payload);
+    payload = expectJson(await call(baseUrl, 'PATCH', '/api/boards/1/statuses/2', { color: '#a25ddc' }));
+    assertSettings(payload);
+
+    // Reorder phases [2, 1, 5] and columns [11, 1, 2, 3, 4, 5].
+    payload = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups/order', { groupIds: [2, 1, 5] }));
+    assertSettings(payload);
+    assert.deepEqual(payload.groups.map((group) => [group.id, group.position]), [[2, 0], [1, 1], [5, 2]]);
+    payload = expectJson(
+      await call(baseUrl, 'POST', '/api/boards/1/statuses/order', { statusIds: [11, 1, 2, 3, 4, 5] }),
+    );
+    assertSettings(payload);
+    assert.deepEqual(
+      payload.statuses.map((status) => [status.id, status.position]),
+      [[11, 0], [1, 1], [2, 2], [3, 3], [4, 4], [5, 5]],
+    );
+
+    // Delete the empty phase 5; then delete column 2. Its items (Baking: 2, 3, 8, 9) move to
+    // the FIRST remaining column by the NEW order, which is the freshly added "Blocked" (id 11).
+    payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/groups/5'));
+    assertSettings(payload);
+    assert.deepEqual(payload.groups.map((group) => [group.id, group.position]), [[2, 0], [1, 1]]);
+    payload = expectJson(await call(baseUrl, 'DELETE', '/api/boards/1/statuses/2'));
+    assertSettings(payload);
+    assert.deepEqual(
+      payload.statuses.map((status) => [status.id, status.position]),
+      [[11, 0], [1, 1], [3, 3], [4, 4], [5, 5]],
+    );
+    assert.deepEqual(payload.items.filter((item) => item.statusId === 11).map((item) => item.id), [2, 3, 8, 9]);
+    assert.deepEqual(payload.items.map((item) => item.id), initial.board1.items.map((item) => item.id));
+    for (const item of payload.items) {
+      const original = findItem(initial.board1, item.id);
+      assert.equal(item.position, original.position);
+      assert.deepEqual(item.assigneeIds, original.assigneeIds);
+      assert.deepEqual(item.assignees, original.assignees);
+      if ([2, 3, 8, 9].includes(item.id)) assert.notEqual(item.updatedAt, original.updatedAt);
+      else assert.equal(item.updatedAt, original.updatedAt);
+    }
+
+    // Board 2: add a phase, rename a column, delete "Sprint 2" (items 17-19 -> "Sprint 1").
+    const board2Before = await getState(baseUrl, 2);
+    let board2 = expectJson(await call(baseUrl, 'POST', '/api/boards/2/groups', { name: 'Sprint 3' }), 201);
+    assert.deepEqual(board2.groups.at(-1), { id: 6, name: 'Sprint 3', color: '#00c875', position: 2 });
+    board2 = expectJson(await call(baseUrl, 'PATCH', '/api/boards/2/statuses/6', { name: 'Todo' }));
+    assert.equal(board2.statuses[0].name, 'Todo');
+    assert.equal(board2.board.kanbanColumn, 'status');
+    assert.equal(board2.board.divideBy, 'group');
+    board2 = expectJson(await call(baseUrl, 'DELETE', '/api/boards/2/groups/4'));
+    assert.deepEqual(board2.groups.map((group) => group.id), [3, 6]);
+    assert.equal(board2.items.length, 8);
+    for (const item of board2.items) {
+      const original = findItem(board2Before, item.id);
+      assert.equal(item.groupId, 3);
+      assert.equal(item.position, original.position);
+      if ([17, 18, 19].includes(item.id)) assert.notEqual(item.updatedAt, original.updatedAt);
+      else assert.equal(item.updatedAt, original.updatedAt);
+    }
+    // Board 1 was not touched by board 2's mutations.
+    assert.deepEqual(await getState(baseUrl, 1), payload);
+
+    // Reset wipes every structure change, restores the exact seed payloads and restarts ids.
+    assert.deepEqual(expectJson(await call(baseUrl, 'POST', '/api/reset')), { ok: true });
+    assert.deepEqual(await getState(baseUrl, 1), initial.board1);
+    assert.deepEqual(await getState(baseUrl, 2), initial.board2);
+    assert.deepEqual(expectJson(await call(baseUrl, 'GET', '/api/boards')), initial.boards);
+
+    // Sequences were reset too: the next phase is id 5 and the next column is id 11 again,
+    // with the seed's first-unused default colours (groups: #fdab3d, columns: #579bfc).
+    let afterReset = expectJson(await call(baseUrl, 'POST', '/api/boards/1/groups', { name: 'Fresh phase' }), 201);
+    assert.deepEqual(afterReset.groups.at(-1), { id: 5, name: 'Fresh phase', color: '#fdab3d', position: 2 });
+    afterReset = expectJson(await call(baseUrl, 'POST', '/api/boards/1/statuses', { name: 'Fresh column' }), 201);
+    assert.deepEqual(afterReset.statuses.at(-1), { id: 11, name: 'Fresh column', color: '#579bfc', position: 5 });
   });
 });

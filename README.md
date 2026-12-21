@@ -18,7 +18,8 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 - **Vistas**: *Main Table*, *Dashboard*, *Group By Status*, *Grouped by Date* y *Kanban*. Todas usan los mismos datos y respetan la búsqueda y los filtros.
 - **Buscar, filtrar y ordenar**: búsqueda de texto, filtro por persona, estado, prioridad y grupo; orden por nombre, fecha de entrega, prioridad o posición.
 - **Widget settings**: elige qué campo define las columnas (*Status* o *Priority*), activa/desactiva **Divide by** y divide por *Group*, *Status* o *Priority*. Los ajustes se guardan por tablero.
-- **Múltiples tableros**: cambia de proyecto, crea tableros nuevos (con dos grupos y cinco estados por defecto), renómbralos, cámbiales el icono o bórralos.
+- **Proyectos (tableros)**: crea, renombra, cambia el icono, cambia entre proyectos y borra tableros. Los nuevos empiezan con dos fases y cinco columnas por defecto, que puedes personalizar.
+- **Fases y columnas personalizables**: crea, renombra, recolorea, reordena y elimina **fases** (grupos/swimlanes) y **columnas** (estados/carriles) desde **Phases & columns**. Al eliminar una fase/columna con items, se mueven a la primera restante (la app te dice cuántos y adónde). Las prioridades siguen siendo fijas (High/Medium/Low).
 - **Equipo**: invita personas, **edita su nombre y rol**, elimínalas (con confirmación y sin perder los items) y asígnalas a los items. El usuario actual ("You") se puede renombrar pero no eliminar.
 - **Dashboard** con KPIs, distribución por estado, carga por persona y próximas fechas de entrega.
 - **Exportar CSV** de los items visibles (respeta búsqueda/filtros/orden).
@@ -31,7 +32,7 @@ Todo corre en local, sin CDN ni servicios externos: fuentes, iconos, avatares y 
 
 ![Dashboard](screenshots/07-dashboard.png)
 
-Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png) · [gestión de equipo](screenshots/17-team-modal.png) · [edición inline](screenshots/18-team-edit-inline.png) · [confirmar eliminación](screenshots/19-remove-teammate-confirm.png) · [actividad del item](screenshots/20-item-activity.png).
+Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshots/11-widget-settings-dropdown.png) · [editor de item](screenshots/12-item-editor-modal.png) · [selector de tableros](screenshots/13-board-switcher.png) · [drawer móvil](screenshots/14-mobile-widget-drawer.png) · [nuevo item en móvil](screenshots/15-mobile-new-item.png) · [tablero Spring Product Launch](screenshots/16-spring-board.png) · [gestión de equipo](screenshots/17-team-modal.png) · [edición inline](screenshots/18-team-edit-inline.png) · [confirmar eliminación](screenshots/19-remove-teammate-confirm.png) · [actividad del item](screenshots/20-item-activity.png) · [fases y columnas](screenshots/21-structure-modal.png) · [editar fase/columna](screenshots/22-structure-edit.png) · [confirmar borrado de columna](screenshots/23-structure-delete-confirm.png) · [fases y columnas en móvil](screenshots/24-structure-mobile.png) · [error de nombre duplicado](screenshots/25-structure-duplicate-error.png) · [modal con muchas fases/columnas](screenshots/26-structure-tall-modal.png) · [tablet 768](screenshots/27-structure-tablet-768.png) · [tablero tras los cambios](screenshots/28-board-after-structure-changes.png).
 
 ### Datos de ejemplo
 
@@ -41,6 +42,18 @@ Más capturas en [`screenshots/`](screenshots/): [ajustes del widget](screenshot
 | **Spring Product Launch** 🚀 | Sprint 1, Sprint 2 | Not started, In progress, In review, Done, Stuck | 8 |
 
 Personas: Ruby Lancaster, Miles Whitaker, Grace Holloway, Finn Wallace, Nora Winslow y Alex Morgan (usuario actual). Las fechas de entrega son de febrero/marzo de 2027 para que el tablero de ejemplo siga siendo útil.
+
+### Cómo crear y editar fases y columnas
+
+![Fases y columnas](screenshots/21-structure-modal.png)
+
+1. Abre **Phases & columns** desde el menú del nombre del tablero (arriba a la izquierda) o desde la tarjeta **Phases & columns** de la barra lateral de ajustes.
+2. **Fases** (columna izquierda) = los grupos/swimlanes (*Phase 1*, *Phase 2*...). Escribe un nombre, elige un color y pulsa **Add phase**; usa el lápiz para renombrar/recolorear, las flechas para reordenar y la papelera para eliminar.
+3. **Columns** (columna derecha) = los estados/carriles (*Not started*, *In progress*, *In review*, *Done*, *Stuck*...). Funciona igual: añade, edita, reordena o elimina.
+4. Si eliminas una fase o columna que tiene items, la app pide confirmación indicando cuántos items se moverán y a cuál; se mueven a la primera fase/columna restante y **no se pierde ningún item**. No se puede borrar la última fase ni la última columna.
+5. Pulsa **Done**. El tablero, las vistas Table/Dashboard y los selects de **Kanban Column** / **Divide by** se actualizan al instante.
+
+Las **prioridades** (High/Medium/Low) son fijas; las columnas del Kanban pueden ser *Status* (tus columnas personalizadas) o *Priority*. Los nombres de fases/columnas son únicos por tablero y tipo (máx. 60 caracteres); los colores se eligen de la paleta de 10.
 
 ### Cómo editar colaboradores
 
@@ -82,10 +95,10 @@ La base de datos se crea y se siembra automáticamente la primera vez. Los datos
 ## Tests
 
 ```bash
-pnpm test          # API + SQLite (23) + lógica Alpine (32)  -> 55 tests, base en memoria
+pnpm test          # API + SQLite (32) + lógica Alpine (39)  -> 71 tests, base en memoria
 pnpm test:api      # solo API/SQLite  -> tests/api.test.js
 pnpm test:client   # solo lógica cliente -> src/client/__tests__/app.test.mjs
-pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (25 checks)
+pnpm test:e2e      # Navegador real (Playwright + Chrome del sistema) -> tests/e2e.mjs (26 checks)
 pnpm screenshot    # Capturas de QA en screenshots/
 ```
 
@@ -99,7 +112,7 @@ El repo está conectado a GitHub Actions y a CodeQL. En cada push/PR a `main` (o
 
 | Workflow | Qué hace |
 | --- | --- |
-| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 55 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 25 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
+| **QA** · [`.github/workflows/qa.yml`](.github/workflows/qa.yml) | Job `unit`: instala con `pnpm`, compila, comprueba que los assets generados en `public/` coincidan con una build limpia, corre los 71 tests y ejecuta `pnpm audit --audit-level high`. Job `e2e`: instala, compila, corre los 26 checks en Chrome y captura las pantallas; sube `screenshots/` y `test-results/` como artifact `boardly-qa-artifacts` (7 días). |
 | **CodeQL** · [`.github/workflows/codeql.yml`](.github/workflows/codeql.yml) | Análisis estático de JavaScript/TypeScript; publica resultados en **Security → Code scanning alerts**. |
 
 - Runs de QA: https://github.com/pajaro5/boardly/actions/workflows/qa.yml
@@ -133,8 +146,8 @@ scripts/
   build.mjs               Tailwind CLI + esbuild
   screenshot.mjs          Capturas con Chrome headless
 tests/
-  api.test.js             Tests de API + SQLite (23 tests)
-  e2e.mjs                 Flujo completo de UI con Playwright (25 checks)
+  api.test.js             Tests de API + SQLite (32 tests)
+  e2e.mjs                 Flujo completo de UI con Playwright (26 checks)
 docs/CONTRACT.md          Contrato de API, datos y estado/acciones Alpine
 .github/workflows/        QA (Actions) y CodeQL (code scanning)
 pnpm-workspace.yaml       Aprobaciones de build scripts para pnpm 11
@@ -160,6 +173,8 @@ La app usa una API JSON local. Resumen:
 | `GET` / `POST` | `/api/people` | Lista / invita personas. |
 | `POST` | `/api/reset` | Restaura los datos demo. |
 
+Además, las fases y columnas tienen sus propios endpoints (todos devuelven el estado completo del tablero): `POST/PATCH/DELETE /api/boards/:id/groups[/:groupId]`, `POST /api/boards/:id/groups/order` con `{ groupIds }`, y los equivalentes `/statuses`, `/statuses/:statusId` y `/statuses/order` con `{ statusIds }`.
+
 Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. Si se supera el límite de peticiones (1000/minuto por IP por defecto) la respuesta es `429` con `{ "error": "Too many requests…" }` y cabeceras `RateLimit`/`RateLimit-Policy`. El detalle completo de payloads, validaciones y semántica está en [`docs/CONTRACT.md`](docs/CONTRACT.md).
 
 ## Decisiones de diseño
@@ -176,7 +191,8 @@ Los errores devuelven `{ "error": "..." }` con el código HTTP adecuado. Si se s
 
 - App local de un solo usuario: sin autenticación, permisos ni colaboración en tiempo real.
 - No hay hilo de comentarios tipo monday: el icono de nota abre las **Notes** del item y el de actividad muestra **Activity** con creado / última actualización (no un historial detallado de cada cambio).
-- Los grupos y estados de un tablero nuevo vienen de una plantilla fija; no se pueden añadir/renombrar grupos o estados desde la UI.
+- Las **prioridades** (High/Medium/Low) y los campos de un item son fijos (título, cantidad, fecha, estado, prioridad, responsables, notas); no hay campos personalizados. Las fases y columnas sí se pueden crear, renombrar, recolorear, reordenar y eliminar.
+- No se pueden reordenar tarjetas dentro del mismo carril (el drag & drop mueve entre carriles/grupos); el orden de los items es por posición.
 - No se han incluido *Integrate* ni *Automate* de monday.com; el foco es la gestión Kanban.
 - Las vistas son fijas (no se pueden crear vistas personalizadas).
 - La edición es por modal; la tabla no tiene edición inline.

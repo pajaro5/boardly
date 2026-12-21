@@ -775,6 +775,120 @@ async function main() {
       await page.locator('[data-testid="board-menu"]').waitFor({ state: 'hidden', timeout });
     });
 
+    await step('manages phases and columns: add, edit/recolor, reorder and delete with item reassignment', async () => {
+      const modal = page.locator('[data-testid="structure-modal"]');
+      const phaseRows = () => modal.locator('[data-testid="structure-row"][data-kind="group"]');
+      const statusRows = () => modal.locator('[data-testid="structure-row"][data-kind="status"]');
+      const visibleRowNames = async (kind) =>
+        modal.locator(`[data-testid="structure-row"][data-kind="${kind}"] .structure-name`).allInnerTexts();
+
+      // Open from the board menu.
+      await page.locator('[data-testid="board-title"]').click();
+      await page.locator('[data-testid="board-menu"]').waitFor({ state: 'visible', timeout });
+      await page.locator('[data-testid="board-menu-structure"]').click();
+      await modal.waitFor({ state: 'visible', timeout });
+      assert.equal(await phaseRows().count(), 2);
+      assert.equal(await statusRows().count(), 5);
+      assert.deepEqual(await visibleRowNames('group'), ['Feb Week 1', 'Feb Week 2']);
+      assert.deepEqual(await visibleRowNames('status'), ['Gathering ingredients', 'Baking', 'Packing', 'Delivered', 'Stuck']);
+
+      // Add a phase.
+      await modal.locator('[data-testid="new-phase-name"]').fill('Phase 3');
+      await modal.locator('[data-testid="add-phase-btn"]').click();
+      await phaseRows().filter({ hasText: 'Phase 3' }).waitFor({ state: 'visible', timeout });
+      assert.deepEqual(await visibleRowNames('group'), ['Feb Week 1', 'Feb Week 2', 'Phase 3']);
+
+      // Rename + recolor "Feb Week 1" → "Week One".
+      let row = phaseRows().filter({ hasText: 'Feb Week 1' });
+      await row.locator('[data-testid="structure-edit-btn"]').click();
+      // While editing, the row no longer contains the `.structure-name` text, so
+      // target the row that hosts the inline edit form instead.
+      const editRow = modal.locator('[data-testid="structure-row"][data-kind="group"]').filter({ has: page.locator('.structure-edit-form') });
+      await editRow.locator('[data-testid="structure-edit-name"]').waitFor({ state: 'visible', timeout });
+      await editRow.locator('[data-testid="structure-edit-name"]').fill('Week One');
+      await editRow.locator('.structure-edit-form .color-choice').nth(4).click(); // #e2445c
+      await editRow.locator('[data-testid="structure-edit-save"]').click();
+      await phaseRows().filter({ hasText: 'Week One' }).waitFor({ state: 'visible', timeout });
+      assert.match(await phaseRows().filter({ hasText: 'Week One' }).locator('.structure-swatch').getAttribute('style'), /226|e2445c/i);
+
+      // Reorder: move Phase 3 up, then delete it (empty).
+      row = phaseRows().filter({ hasText: 'Phase 3' });
+      await row.locator('[data-testid="structure-move-up"]').click();
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-testid="structure-row"][data-kind="group"] .structure-name')).map((el) => el.textContent).join('|') === 'Week One|Phase 3|Feb Week 2',
+        null,
+        { timeout },
+      );
+      row = phaseRows().filter({ hasText: 'Phase 3' });
+      await row.locator('[data-testid="structure-delete-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'visible', timeout });
+      assert.match(await page.locator('#confirm-title').innerText(), /Delete phase/);
+      assert.match(await page.locator('#confirm-message').innerText(), /"Phase 3" will be deleted/);
+      await page.locator('[data-testid="confirm-action-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'hidden', timeout });
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-testid="structure-row"][data-kind="group"] .structure-name')).map((el) => el.textContent).join('|') === 'Week One|Feb Week 2',
+        null,
+        { timeout },
+      );
+      assert.equal(await modal.isVisible(), true);
+
+      // Add a column and move it up once (above Stuck).
+      await modal.locator('[data-testid="new-column-name"]').fill('Blocked');
+      await modal.locator('[data-testid="add-column-btn"]').click();
+      await statusRows().filter({ hasText: 'Blocked' }).waitFor({ state: 'visible', timeout });
+      assert.deepEqual(await visibleRowNames('status'), ['Gathering ingredients', 'Baking', 'Packing', 'Delivered', 'Stuck', 'Blocked']);
+      row = statusRows().filter({ hasText: 'Blocked' });
+      await row.locator('[data-testid="structure-move-up"]').click();
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-testid="structure-row"][data-kind="status"] .structure-name')).map((el) => el.textContent).join('|') === 'Gathering ingredients|Baking|Packing|Delivered|Blocked|Stuck',
+        null,
+        { timeout },
+      );
+
+      // Delete "Packing" (3 items): confirm mentions moving them to the first remaining column.
+      row = statusRows().filter({ hasText: 'Packing' });
+      await row.locator('[data-testid="structure-delete-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'visible', timeout });
+      assert.match(await page.locator('#confirm-title').innerText(), /Delete column/);
+      const message = await page.locator('#confirm-message').innerText();
+      assert.match(message, /"Packing" will be deleted/);
+      assert.match(message, /3 items will move to "Gathering ingredients"/);
+      await page.locator('[data-testid="confirm-action-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'hidden', timeout });
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-testid="structure-row"][data-kind="status"] .structure-name')).map((el) => el.textContent).join('|') === 'Gathering ingredients|Baking|Delivered|Blocked|Stuck',
+        null,
+        { timeout },
+      );
+      assert.equal(await modal.isVisible(), true);
+      await modal.locator('[data-testid="structure-done-btn"]').click();
+      await modal.waitFor({ state: 'hidden', timeout });
+
+      // The board reflects the changes: renamed phase, new column order and reassigned items.
+      await waitForVisibleGroupTitles(page, ['Week One', 'Feb Week 2']);
+      await page.waitForFunction(
+        () => Array.from(document.querySelectorAll('[data-testid="group-row"]')[0]?.querySelectorAll('.lane-title') || []).map((el) => el.textContent.trim()).join('|') === 'Gathering ingredients|Baking|Delivered|Blocked|Stuck',
+        null,
+        { timeout },
+      );
+      const weekOne = page.locator('[data-testid="group-row"]').first();
+      assert.deepEqual(await weekOne.locator('.lane-count').allInnerTexts(), ['1', '2', '3', '0', '0']);
+      const weekTwo = page.locator('[data-testid="group-row"]').nth(1);
+      assert.deepEqual(await weekTwo.locator('.lane-title').allInnerTexts(), ['Gathering ingredients', 'Baking', 'Delivered', 'Blocked', 'Stuck']);
+      assert.deepEqual(await weekTwo.locator('.lane-count').allInnerTexts(), ['3', '2', '1', '0', '0']);
+      assert.match(await weekOne.locator('[data-testid="lane"]').first().innerText(), /Pistachio-Orange Danishes/);
+      assert.match(await weekTwo.locator('[data-testid="lane"]').first().innerText(), /Seeded Rye Loaf/);
+      assert.match(await weekTwo.locator('[data-testid="lane"]').first().innerText(), /Rosemary Focaccia/);
+      await waitForCards(page, 12);
+
+      // Re-open from the sidebar entry point and close it.
+      await page.locator('[data-testid="open-structure-btn"]').click();
+      await modal.waitFor({ state: 'visible', timeout });
+      await modal.locator('[data-testid="structure-done-btn"]').click();
+      await modal.waitFor({ state: 'hidden', timeout });
+    });
+
     await step('resets the demo data and restores the original board, team and settings', async () => {
       await page.locator('.toolbar-more-btn').click();
       await page.locator('.more-menu').waitFor({ state: 'visible', timeout });

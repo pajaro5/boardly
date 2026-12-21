@@ -5,7 +5,7 @@
  * Usage:
  *   node scripts/screenshot.mjs                 # starts a throwaway server and captures the standard set
  *   node scripts/screenshot.mjs --url http://127.0.0.1:3000  # use an already-running server
- *   node scripts/screenshot.mjs --out screenshots/design --only kanban,table,dashboard,states,team,mobile
+ *   node scripts/screenshot.mjs --out screenshots/design --only kanban,table,dashboard,states,structure,team,mobile
  *
  * Screenshots land in ./screenshots by default.
  */
@@ -178,6 +178,44 @@ async function run() {
       await page.keyboard.press('Escape');
       await page.locator('[data-testid="item-modal"]').waitFor({ state: 'hidden', timeout: 10000 });
       await context.close();
+    }
+
+    if (wants('structure')) {
+      const { context, page } = await openPage(browser, { width: 1600, height: 1000 });
+      await page.locator('[data-testid="board-title"]').click();
+      await page.locator('[data-testid="board-menu"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.locator('[data-testid="board-menu-structure"]').click();
+      await page.locator('[data-testid="structure-modal"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(400);
+      await shot(page, '21-structure-modal');
+
+      // Inline edit of the first phase.
+      const phaseRows = page.locator('[data-testid="structure-row"][data-kind="group"]');
+      await phaseRows.first().locator('[data-testid="structure-edit-btn"]').click();
+      await page.locator('[data-testid="structure-edit-name"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(300);
+      await shot(page, '22-structure-edit');
+      await page.locator('.structure-edit-form').getByRole('button', { name: 'Cancel', exact: true }).click();
+      await page.waitForTimeout(200);
+
+      // Delete confirmation for a column that has items (do not confirm).
+      const packingRow = page.locator('[data-testid="structure-row"][data-kind="status"]').filter({ hasText: 'Packing' });
+      await packingRow.locator('[data-testid="structure-delete-btn"]').click();
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'visible', timeout: 10000 });
+      await page.waitForTimeout(300);
+      await shot(page, '23-structure-delete-confirm');
+      await page.keyboard.press('Escape');
+      await page.locator('[data-testid="confirm-dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+      await context.close();
+
+      const mobile = await openPage(browser, { width: 390, height: 844 });
+      await mobile.page.locator('[data-testid="board-title"]').click();
+      await mobile.page.locator('[data-testid="board-menu"]').waitFor({ state: 'visible', timeout: 10000 });
+      await mobile.page.locator('[data-testid="board-menu-structure"]').click();
+      await mobile.page.locator('[data-testid="structure-modal"]').waitFor({ state: 'visible', timeout: 10000 });
+      await mobile.page.waitForTimeout(400);
+      await shot(mobile.page, '24-structure-mobile');
+      await mobile.context.close();
     }
 
     if (wants('team')) {
