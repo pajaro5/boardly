@@ -2677,9 +2677,13 @@ function cardDropPosition(event, item, fallback = 'before') {
   const clientY = rawY == null || rawY === '' ? NaN : Number(rawY);
   if (!Number.isFinite(clientY)) return fallback;
   let el = event.currentTarget && typeof event.currentTarget.getBoundingClientRect === 'function' ? event.currentTarget : null;
-  if (!el && typeof document !== 'undefined' && document && typeof document.querySelector === 'function' && item && item.id != null) {
+  if (!el && typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function' && item && item.id != null) {
     try {
-      el = document.querySelector(`[data-testid="item-card"][data-item-id="${String(item.id).replace(/"/g, '\\"')}"]`);
+      // Compare the data attribute instead of interpolating the id into a CSS
+      // selector, so no escaping/encoding concerns (CodeQL js/incomplete-sanitization).
+      const wanted = String(item.id);
+      el = Array.from(document.querySelectorAll('[data-testid="item-card"]'))
+        .find((node) => node && typeof node.getAttribute === 'function' && node.getAttribute('data-item-id') === wanted) || null;
     } catch {
       el = null;
     }
